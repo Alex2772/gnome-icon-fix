@@ -30,6 +30,7 @@ import {cacheDir, copyByContent, findPixmap, findSandboxedIcon} from './lib/util
 import {WindowIcons, xidOf} from './lib/x11.js';
 import {MIRRORS} from './mirror/registry.js';
 import {createSources, envKeys} from './sources/registry.js';
+import {forgetLogos} from './sources/toolkit.js';
 import {WindowSplitter} from './split.js';
 
 // installed-changed comes in bursts (Steam installing a game rewrites its
@@ -156,6 +157,7 @@ export default class IconFixExtension extends Extension {
         forgetRead();
         forgetBundles();
         forgetRounded();
+        forgetLogos();
         this._windowIcons.destroy();
         this._windowIcons = null;
 

@@ -1,9 +1,12 @@
+import GdkPixbuf from 'gi://GdkPixbuf';
 import GLib from 'gi://GLib';
 
 import {GAME_DIR, GAME_EXE, HOME, eq, ok, short, test} from './harness.js';
 import {AppIndex, tryCall} from '../src/lib/appindex.js';
 import {forgetBundles} from '../src/lib/bundle.js';
 import {windowContext} from '../src/lib/matcher.js';
+import {mappedLibraries} from '../src/lib/process.js';
+import {ToolkitSource, forgetLogos, libraryLogo} from '../src/sources/toolkit.js';
 import {createSources, envKeys} from '../src/sources/registry.js';
 
 const sources = createSources();
@@ -20,7 +23,7 @@ const wine = (env = {}, extra = {}) => ctx({proc: {pid: 0, argv: [WGAME], exe: '
 const index = entries => new AppIndex(entries, sources);
 
 test('registry: every source, and the variables they want', () => {
-    eq(sources.map(s => s.name), ['heroic', 'steam', 'bottles', 'lutris', 'packaging', 'theme', 'exe', 'window']);
+    eq(sources.map(s => s.name), ['heroic', 'steam', 'bottles', 'lutris', 'packaging', 'theme', 'exe', 'window', 'toolkit']);
     const keys = envKeys(sources);
     for (const key of ['WINEPREFIX', 'HEROIC_APP_NAME', 'SteamAppId', 'BOTTLE', 'LUTRIS_GAME_UUID', 'APPIMAGE'])
         ok(keys.has(key), key);
@@ -114,4 +117,56 @@ test('window: the icon the window gives itself, as the program\'s own', () => {
     eq(window.kind, 'exe');
     eq(window.fallback(windowContext({windowIcon: '/cache/w.png'})), {icon: '/cache/w.png'});
     eq(window.fallback(windowContext({})), null);
+});
+
+// A library at lib/libname.so whose data folder (data: 'next' to it, or
+// under 'share') holds pictures of the given sizes.
+function toolkitLibrary(root, name, data, pictures) {
+    const lib = `${root}/usr/lib`;
+    GLib.mkdir_with_parents(lib, 0o755);
+    GLib.file_set_contents(`${lib}/lib${name}.so`, '');
+    const images = data === 'next' ? `${lib}/${name}/images` : `${root}/usr/share/${name}/images`;
+    GLib.mkdir_with_parents(images, 0o755);
+    for (const [file, w, h] of pictures) {
+        const pixbuf = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, true, 8, w, h);
+        pixbuf.fill(0x33aa55ff);
+        pixbuf.savev(`${images}/${file}`, 'png', [], []);
+    }
+    GLib.file_set_contents(`${images}/logo-broken.png`, 'not a picture');
+    return `${lib}/lib${name}.so`;
+}
+
+test('toolkit: the logo of a library the program loaded', () => {
+    const root = `${HOME}/toolkit`;
+    const tk = toolkitLibrary(root, 'tk8.6', 'next', [['logo64.png', 43, 64], ['logoMed.png', 120, 181],
+        ['logoLarge.png', 354, 520], ['pwrdLogo100.png', 64, 100], ['tai-ku.png', 100, 100]]);
+    const shared = toolkitLibrary(root, 'widgets', 'share', [['icon.png', 48, 48]]);
+    const plain = toolkitLibrary(root, 'plain', 'share', []);
+    forgetLogos();
+    eq(libraryLogo(tk), `${root}/usr/lib/tk8.6/images/logoMed.png`, 'the biggest that fits');
+    eq(libraryLogo(`${tk}.1.2`), `${root}/usr/lib/tk8.6/images/logoMed.png`, 'a versioned name');
+    eq(libraryLogo(shared), `${root}/usr/share/widgets/images/icon.png`);
+    eq(libraryLogo(plain), null);
+
+    const proc = `${root}/proc`;
+    GLib.mkdir_with_parents(`${proc}/42`, 0o755);
+    GLib.file_set_contents(`${proc}/42/maps`, [
+        `7f00-7f10 r-xp 00000000 00:1f 1 ${plain}`,
+        `7f10-7f20 r-xp 00000000 00:1f 2 ${tk}`,
+        `7f20-7f30 r--p 00000000 00:1f 2 ${tk}`,
+        '7f30-7f40 rw-p 00000000 00:00 0 [heap]',
+    ].join('\n'));
+    eq(mappedLibraries(42, proc), [plain, tk]);
+    GLib.mkdir_with_parents(`${proc}/44`, 0o755);
+    GLib.file_set_contents(`${proc}/44/maps`, '7f30-7f40 rw-p 00000000 00:00 0 [heap]\n');
+    eq([mappedLibraries(0, proc), mappedLibraries(43, proc), mappedLibraries(44, proc)], [[], [], []]);
+    eq(mappedLibraries(1), [], 'not ours to read');
+
+    const source = new ToolkitSource(proc);
+    eq([source.name, source.kind], ['toolkit', 'exe']);
+    const ctx = pid => windowContext({proc: {pid, argv: ['/usr/bin/python3', '/x/app.py'], exe: null, cwd: null, env: {}}});
+    eq(source.fallback(ctx(42)), {icon: `${root}/usr/lib/tk8.6/images/logoMed.png`});
+    eq(source.fallback(ctx(43)), null);
+    eq(source.fallback(windowContext({proc: {pid: 42, argv: ['C:\\x\\game.exe'], exe: null, cwd: null, env: {}}})), null, 'Wine');
+    eq(new ToolkitSource()._procDir, '/proc');
 });
