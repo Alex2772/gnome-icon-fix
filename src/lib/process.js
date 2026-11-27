@@ -1,57 +1,86 @@
 // What /proc tells us about the process behind a window, and how to turn
 // the Windows paths a Wine process shows into host paths.
 
+import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
 import {basename, canonical, exists, home} from './util.js';
 
 const decoder = new TextDecoder();
 
-// Interpreters, wrappers and runtimes: their names say nothing about which
-// app runs. Launchers add their own (launchers.js, binaries).
-export const GENERIC_BINARIES = new Set([
-    'env', 'sh', 'bash', 'zsh', 'fish', 'dash', 'python', 'python3', 'perl',
-    'java', 'mono', 'node', 'electron', 'flatpak', 'snap', 'xdg-open',
-    'gtk-launch', 'wine', 'wine64', 'wine-preloader',
-    'wine64-preloader', 'wineserver', 'proton', 'umu-run', 'gamemoderun', 'gamescope', 'prime-run',
-    'mangohud', 'start.exe', 'explorer.exe', 'bwrap',
-    'obs-gamecapture', 'strangle', 'firejail', 'nice', 'taskset', 'systemd-run',
-]);
-
-const SEPARATED_WRAPPERS = new Set(['gamescope']);
+// Programs that only run others: launchers name theirs (launchers.js,
+// binaries) when nothing on their command line tells (`steam steam://...`).
+// Every other runner is told by what follows it (isRunner()).
+export const GENERIC_BINARIES = new Set();
 
 const WINE_LOADER = /^wine(?:64)?(?:-preloader)?$/;
 
-// The program an argv runs, skipping launchers, wrappers and their options:
-// {path} (for Wine, the .exe), {flatpak: appId}, or null.
-export function programFromArgv(argv) {
+// Whether a command line argument names a program another one runs: a
+// Windows program (for Wine), a file that can be run (its executable bit,
+// or a script, a Windows program, an AppImage: anything the shared MIME
+// database counts as executable) or a command on PATH. A document, a
+// setting's value, a URL is not one.
+export function isProgramArg(arg) {
+    if (!arg || arg.startsWith('-') || arg.includes('://') || /^\d+$/.test(arg))
+        return false;
+    if (/^[A-Za-z]:[\\/]/.test(arg) || /\.(exe|lnk|bat|msi)$/i.test(arg))
+        return true;
+    const path = arg.includes('/') ? arg : GLib.find_program_in_path(arg);
+    if (!path)
+        return false;
+    let info;
+    try {
+        info = Gio.File.new_for_path(path).query_info(
+            'standard::type,standard::fast-content-type,access::can-execute', Gio.FileQueryInfoFlags.NONE, null);
+    } catch {
+        return false;
+    }
+    return info.get_file_type() === Gio.FileType.REGULAR &&
+        (info.get_attribute_boolean('access::can-execute') ||
+         Gio.content_type_is_a(info.get_attribute_string('standard::fast-content-type'), 'application/x-executable'));
+}
+
+// The positions of argv's words that may be a program: not options, URLs,
+// variables (VAR=value) or numbers.
+function words(argv) {
+    const out = [];
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
-        if (!arg || arg.startsWith('-') || arg.includes('://') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(arg))
-            continue;
+        if (arg && !arg.startsWith('-') && !arg.includes('://') && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(arg) && !/^\d+$/.test(arg))
+            out.push(i);
+    }
+    return out;
+}
+
+// The program an argv runs, past whatever runs it: interpreters (`python3
+// app.py`), wrappers (`gamemoderun`, `gamescope -w 1920 -- game`), Wine's
+// `start` and `flatpak run`. A word is the program unless another program
+// or a URL follows it (isProgramArg()), or it is a launcher's own
+// (GENERIC_BINARIES).
+// {path} (for Wine, the .exe; ran: whether something ran it), {flatpak:
+// appId}, or null.
+export function programFromArgv(argv) {
+    const at = words(argv);
+    for (let n = 0; n < at.length; n++) {
+        const i = at[n];
+        const arg = argv[i];
         const base = basename(arg).toLowerCase();
         if (base === 'flatpak' && argv[i + 1] === 'run') {
             const appId = argv.slice(i + 2).find(a => !a.startsWith('-'));
             return appId ? {flatpak: appId.toLowerCase()} : null;
         }
         const afterWine = i > 0 && isWineBinary(argv[i - 1]);
+        // `wine start [/unix|/wait|...] <file>`: its switches are words too.
         if (base === 'start.exe' || (base === 'start' && afterWine)) {
-            // `wine start [/unix|/wait|...] <file>`
-            while (/^\/[a-z]+$/i.test(argv[i + 1] ?? ''))
-                i++;
+            while (n + 1 < at.length && /^\/[a-z]+$/i.test(argv[at[n + 1]]))
+                n++;
             continue;
         }
-        if (GENERIC_BINARIES.has(base)) {
-            // gamescope takes values ("-w 1920 -b sdl") and puts the real
-            // command after "--".
-            const sep = SEPARATED_WRAPPERS.has(base) ? argv.indexOf('--', i + 1) : -1;
-            if (sep > i)
-                i = sep;
+        // Followed by a program, or by a URL it opens (`steam steam://...`).
+        const runs = at.slice(n + 1).some(j => isProgramArg(argv[j])) || argv.slice(i + 1).some(a => a.includes('://'));
+        if (GENERIC_BINARIES.has(base) || isWineBinary(arg) || runs)
             continue;
-        }
-        if (/^\d+$/.test(arg))
-            continue;
-        return {path: arg};
+        return {path: arg, ran: n > 0};
     }
     return null;
 }
@@ -163,6 +192,10 @@ export function readProcess(pid, envKeys) {
 export function execPrefix(argv) {
     return canonical(argv.map(arg => arg.match(/^WINEPREFIX=(.+)$/)?.[1]).find(Boolean)) ?? home('.wine');
 }
+
+// The variables a Wine or Proton process names its prefix in: Proton and
+// umu keep it in <compat data>/pfx and say where the compat data is.
+export const PREFIX_VARIABLES = ['WINEPREFIX', 'STEAM_COMPAT_DATA_PATH'];
 
 // The Wine prefix a process runs in: WINEPREFIX, or Wine's default.
 export function winePrefixOf(proc, wine) {

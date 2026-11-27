@@ -23,7 +23,7 @@ import {NATIVE, flavorOf} from '../lib/appindex.js';
 import {parseBinaryVdf, parseVdf, parseYaml} from '../lib/formats.js';
 import {guessPaths} from '../lib/matcher.js';
 import {exeIcon} from '../lib/peicon.js';
-import {programFromArgv} from '../lib/process.js';
+import {PREFIX_VARIABLES, programFromArgv} from '../lib/process.js';
 import {
     StampCache, basename, canonical, dataDir, exeStem, exists, findHicolorIcon, findSandboxedIcon, isSpecificDir, isUnder,
     listDir, pathKey, readJson, readText,
@@ -35,10 +35,6 @@ const READERS = {
     vdf: path => parseVdf(readText(path) ?? ''),
     binvdf: path => parseBinaryVdf(GLib.file_get_contents(path)[1]),
 };
-
-// Proton and umu keep the prefix in <compat data>/pfx and say where the
-// compat data is: either path is the game's prefix.
-const PREFIX_VARS = ['STEAM_COMPAT_DATA_PATH'];
 
 // How far from square a picture may be and still be an icon: launchers
 // save covers (tall) and banners (wide) where icons go too.
@@ -137,7 +133,7 @@ export class LauncherSource {
         this.name = desc.name;
         this.sandbox = desc.sandbox ?? null;
         this.envKeys = [...new Set([
-            ...PREFIX_VARS,
+            ...PREFIX_VARIABLES,
             ...(desc.window ?? []).map(s => s.env),
             ...(desc.launchedBy ?? []).flatMap(l => [l.env, l.unless]),
             desc.nameEnv,
@@ -281,7 +277,7 @@ export class LauncherSource {
     // the /pfx Proton and umu keep the actual prefix in (pathKey'd).
     prefixes(ctx) {
         return this.remember(ctx, 'prefixes', () => [...new Set(
-            [ctx.prefix, ...PREFIX_VARS.map(v => canonical(ctx.env[v]))].filter(Boolean)
+            [ctx.prefix, ...PREFIX_VARIABLES.map(v => canonical(ctx.env[v]))].filter(Boolean)
                 .flatMap(p => p.endsWith('/pfx') ? [p, p.slice(0, -4)] : [p]).map(pathKey))]);
     }
 

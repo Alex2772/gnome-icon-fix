@@ -33,7 +33,7 @@ When GNOME can't place a window, Icon Fix finds the matching `.desktop` file the
 Then, for any app:
 
 - **Window class**, matched against `StartupWMClass`, `Exec=`, `Icon=` and `Name=`.
-- **Program**: its path or name, including Wine `.exe` files, behind wrappers such as `gamescope`, `gamemoderun` and `mangohud`.
+- **Program**: its path or name, including Wine `.exe` files. Whatever runs it is looked past, with no list of names: a word on the command line followed by another program (a file that can be run, a script, a Windows program, a command on `PATH`) or by a URL only runs it (`python3 app.py`, `gamemoderun`, `gamescope -w 1920 -- game`, `proton run game.exe`).
 - **Install folder**: a game started from inside the folder of a shortcut's program or `Path=` (GOG installers, Minigalaxy, itch.io, scripts).
 - **Window title**, as a last resort.
 
@@ -41,7 +41,7 @@ Icons given by name are also looked for in the `pixmaps` folders (`/usr/share/pi
 
 An AppImage started straight from a folder, with nothing on the host describing it, still gets its own name and icon: like KDE, Icon Fix reads the `.desktop` entry and icons the AppImage carries inside it (and keeps a copy of the icon in `~/.cache/icon-fix/bundle-icons`, since the AppImage's mount goes away when it quits). An AppImage integrated by AppImageLauncher or Gear Lever joins that entry. This works for Electron AppImages too, whose environment (`APPIMAGE`, `APPDIR`) can't be read from outside.
 
-Entries that only stand for something else are left out: a URI handler a program registers for itself (osu! registers a hidden "Game 1216669957799018608" for Discord) and anything run from an AppImage's temporary mount. An AppImage a package starts through a wrapper script (`/usr/bin/osu-lazer` runs `/opt/osu-lazer/osu.AppImage`) is found through the script. Without any entry, an icon named after the window's class or program in the icon theme is used, as docks on other desktops do.
+Entries that only stand for something else are left out: a URI handler a program registers for itself (osu! registers a hidden "Game 1216669957799018608" for Discord) and anything run from an AppImage's temporary mount. An AppImage a package starts through a wrapper script (`/usr/bin/osu-lazer` runs `/opt/osu-lazer/osu.AppImage`) is found through the script. Without any entry, an icon named after the window's class or program in the icon theme is used, as docks on other desktops do, and then the icon the program gives its own window. X11 programs set one (`_NET_WM_ICON`): Tk with `iconphoto` (tkinter), Java, SDL, Wine and many older games. KDE shows it; GNOME Shell no longer does since 45, so Icon Fix asks the X server for it and keeps a copy in `~/.cache/icon-fix/window-icons`. It counts as the program's own icon, like an `.exe`'s, and also stands in for a `.desktop` entry's missing icon while its window is open. A plain Tk window that sets no icon has none to show.
 
 It works with the dock (including Dash to Dock), Alt+Tab and the overview, and has no measurable CPU impact: a window's process is looked up once, launcher files are read only for windows GNOME couldn't place and only again after they change, and a changing window title costs a single table lookup.
 
@@ -50,7 +50,7 @@ It works with the dock (including Dash to Dock), Alt+Tab and the overview, and h
 The **General** tab of the preferences sets, for windows GNOME can't place by itself, which icon and which name come first. Drag the rows to put them in order; the first one a game has is used:
 
 - **.desktop**: the `Icon=` and `Name=` of the game's `.desktop` file, or, without one, what its launcher knows (Lutris' icon, Heroic's title…)
-- **Application**: the icon and product name inside the game's program, a Windows `.exe` (else its file name)
+- **Application**: what the program carries itself: the icon and product name inside a Windows `.exe` (else its file name), or the icon an X11 program gives its window
 - **Default**: what GNOME shows by itself, the launcher's icon and name or a generic one. Nothing below it is ever used.
 
 By default icons come from .desktop, then Application, then Default, and names from Application first, then .desktop, then Default. A game whose shortcut was found stays on it in the dock either way, showing the icon and name the order gives while it runs. With Default first for both, Icon Fix leaves such windows as GNOME has them.
@@ -170,6 +170,7 @@ src/
 │   ├── lnk.js          # Windows shortcuts (.lnk): the program they start
 │   ├── peicon.js       # icon and product name from a Windows .exe
 │   ├── shape.js        # rounded corners for square icons
+│   ├── x11.js          # the icon an X11 window gives itself (_NET_WM_ICON)
 │   └── util.js         # paths, file caches
 ├── launchers.js        # the launchers Icon Fix knows, as data: the only place they are named
 ├── sources/            # what tells Icon Fix what a window is, see registry.js for the interface
@@ -177,7 +178,8 @@ src/
 │   ├── launcher.js     # every launcher, from its description: shortcuts, games, prefixes, icons
 │   ├── packaging.js    # Snap, AppImage (through lib/bundle.js)
 │   ├── theme.js        # an icon named after the window or its program
-│   └── exe.js          # last resort: the .exe's own icon
+│   ├── exe.js          # the .exe's own icon and product name
+│   └── window.js       # last resort: the icon the window gives itself
 ├── mirror/               # optional shortcuts, each behind its own setting
 │   ├── registry.js       # one for each launcher whose description has one
 │   ├── launcher.js       # a launcher's Flatpak shortcuts, copied out or written for its games

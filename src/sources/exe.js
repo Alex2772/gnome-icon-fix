@@ -10,6 +10,8 @@ import {basename, exists, stripExt} from '../lib/util.js';
 export class ExeSource {
     constructor() {
         this.name = 'exe';
+        // What the program carries itself, not what describes it.
+        this.kind = 'exe';
     }
 
     // `[env WINEPREFIX=...] wine C:\\Games\\game.exe`, `wine /path/game.exe`,

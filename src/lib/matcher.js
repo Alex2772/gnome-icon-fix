@@ -7,7 +7,7 @@
 // frame rate (FPS counters) while everything else stays the same.
 
 import {tryCall, wineKey} from './appindex.js';
-import {GENERIC_BINARIES, isWineProcess, mappedProgram, programFromArgv, winePrefixOf, wineToHost} from './process.js';
+import {GENERIC_BINARIES, isWineBinary, isWineProcess, mappedProgram, programFromArgv, winePrefixOf, wineToHost} from './process.js';
 import {basename, canonical, exeStem, exists, normalize, pathKey} from './util.js';
 
 const NO_PROCESS = {pid: 0, argv: [], exe: null, cwd: null, env: {}};
@@ -23,6 +23,7 @@ const NO_PROCESS = {pid: 0, argv: [], exe: null, cwd: null, env: {}};
 //          C:\Games\Game.exe, and the window class for Wine)
 //   paths: host paths of the program (for Wine, first the .exe it has
 //          mapped, see mappedProgram()); cwd: its working folder
+//   windowIcon: the icon file the window gives itself (lib/x11.js), or null
 // Sources may add their own fields to share work between their calls.
 export function windowContext(hints) {
     const proc = hints.proc ?? NO_PROCESS;
@@ -50,7 +51,9 @@ export function windowContext(hints) {
         stems.add(program.flatpak);
     else if (program?.path)
         addProgram(program.path);
-    if (proc.exe && !GENERIC_BINARIES.has(basename(proc.exe).toLowerCase()))
+    // The process's own file, unless it is what runs the program (an
+    // interpreter, Wine, a launcher's).
+    if (proc.exe && !program?.ran && !isWineBinary(proc.exe) && !GENERIC_BINARIES.has(basename(proc.exe).toLowerCase()))
         addProgram(proc.exe);
     // Wine names its windows after the .exe.
     if (wine) {
@@ -73,6 +76,7 @@ export function windowContext(hints) {
         stems: [...stems],
         paths: [...paths],
         cwd: canonical(proc.cwd),
+        windowIcon: hints.windowIcon ?? null,
     };
 }
 
@@ -129,10 +133,10 @@ function identify(index, sources, ctx) {
     return fits(near) ? {id: near, by: 'install folder'} : null;
 }
 
-// hints: {wmClass, wmInstance, gtkId, sandboxId, launcherSandbox, proc}
+// hints: {wmClass, wmInstance, gtkId, sandboxId, launcherSandbox, proc, windowIcon}
 // Returns {primary, fallbacks, launcher}: primary is {id} of a desktop entry or null;
 // fallbacks (only looked for without a primary) are what the sources would
-// show instead, best first: [{iconName?, icon?, name?, source}]. primary.by
+// show instead, best first: [{iconName?, icon?, name?, source, kind}]. primary.by
 // says what found it (a source's name, or the kind of guess), primary.exact
 // whether a source did.
 // all: also look for fallbacks when there is a primary (the Debug tab
@@ -149,7 +153,7 @@ export function matchWindow(index, sources, hints, all = false) {
         primary,
         fallbacks: sources.flatMap(s => {
             const found = tryCall(s, 'fallback', ctx, index);
-            return found ? [{...found, source: s.name}] : [];
+            return found ? [{...found, source: s.name, kind: s.kind ?? 'desktop'}] : [];
         }),
         launcher: ctx.launcher,
     };

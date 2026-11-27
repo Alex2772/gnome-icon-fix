@@ -18,11 +18,34 @@ TESTED_HERE = ['lib', 'sources', 'mirror']
 SUBCLASS = re.compile(r'^\s*(export )?class \w+ extends ')
 
 
-def subclass_lines(path):
+# In an async function, gjs counts a branch for every await (where it
+# resumes) and on the statements of a finally after one, which no code
+# can take either.
+AWAIT = re.compile(r'\bawait\b')
+FINALLY = re.compile(r'^\s*\} finally \{\s*$')
+
+
+def artifact_lines(path):
+    """The lines whose branches are gjs's own (see above)."""
     try:
-        return {n for n, line in enumerate(open(path), 1) if SUBCLASS.match(line)}
+        source = open(path).read().split('\n')
     except OSError:
         return set()
+    out = set()
+    is_async = any(AWAIT.search(line) for line in source)
+    depth = None
+    for n, line in enumerate(source, 1):
+        if SUBCLASS.match(line) or AWAIT.search(line):
+            out.add(n)
+        if depth is not None:
+            depth += line.count('{') - line.count('}')
+            if depth <= 0:
+                depth = None
+            else:
+                out.add(n)
+        elif is_async and FINALLY.match(line):
+            depth = 1
+    return out
 
 
 def parse(path):
@@ -77,7 +100,7 @@ def main(lcov, src):
             gaps.append(f'{rel}: never loaded')
             continue
         lines = data['lines']
-        skip = subclass_lines(os.path.join(src, rel))
+        skip = artifact_lines(os.path.join(src, rel))
         branches = {key: h for key, h in data['branches'].items() if key[0] not in skip}
         lh = sum(1 for h in lines.values() if h)
         bh = sum(1 for h in branches.values() if h)

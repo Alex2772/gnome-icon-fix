@@ -252,9 +252,9 @@ export const LAUNCHERS = [
             hint: [{from: 'icon', re: /^steam_icon_(?<id>\d+)$/}],
             normalize: ({id}) => ({id: steamAppId(id)}),
         },
-        // Steam itself, and the runtime it runs Linux games in.
-        binaries: ['steam', 'steam.exe', 'reaper', 'pressure-vessel-wrap', 'steam-runtime-launcher-service',
-            'pv-adverb', 'srt-bwrap'],
+        // Steam itself (what runs a game, its runtime's wrappers among
+        // them, is told by the game after it: lib/process.js).
+        binaries: ['steam', 'steam.exe'],
         sharedDirs: ['steamapps'],
         window: [
             {class: true, re: /^steam_app_(?<id>[1-9]\d*)$/i},

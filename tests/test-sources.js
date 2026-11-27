@@ -20,7 +20,7 @@ const wine = (env = {}, extra = {}) => ctx({proc: {pid: 0, argv: [WGAME], exe: '
 const index = entries => new AppIndex(entries, sources);
 
 test('registry: every source, and the variables they want', () => {
-    eq(sources.map(s => s.name), ['heroic', 'steam', 'bottles', 'lutris', 'packaging', 'theme', 'exe']);
+    eq(sources.map(s => s.name), ['heroic', 'steam', 'bottles', 'lutris', 'packaging', 'theme', 'exe', 'window']);
     const keys = envKeys(sources);
     for (const key of ['WINEPREFIX', 'HEROIC_APP_NAME', 'SteamAppId', 'BOTTLE', 'LUTRIS_GAME_UUID', 'APPIMAGE'])
         ok(keys.has(key), key);
@@ -107,4 +107,11 @@ test('exe: entry icons and fallbacks', () => {
     eq(e.fallback(ctx({proc: {pid: 0, argv: ['C:\\nope.exe'], exe: '/usr/bin/wine', cwd: '/', env: {}}})), null, 'no .exe');
     eq(e.fallback(ctx({proc: {pid: 0, argv: ['Z:\\missing\\x.exe'], exe: '/usr/bin/wine', cwd: '/', env: {}}})), null, '.exe gone');
     eq(e.fallback(ctx({proc: {pid: 0, argv: [`${GAME_DIR}/Broken.exe`], exe: '/usr/bin/wine', cwd: '/', env: {}}})), null, 'not a program');
+});
+
+test('window: the icon the window gives itself, as the program\'s own', () => {
+    const window = createSources().find(s => s.name === 'window');
+    eq(window.kind, 'exe');
+    eq(window.fallback(windowContext({windowIcon: '/cache/w.png'})), {icon: '/cache/w.png'});
+    eq(window.fallback(windowContext({})), null);
 });

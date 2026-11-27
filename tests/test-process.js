@@ -31,21 +31,58 @@ export function kill(pid) {
     GLib.spawn_command_line_sync(`kill ${pid}`);
 }
 
-test('process: programFromArgv skips launchers and wrappers', () => {
+// A program, a script, a document and a folder to name on command lines.
+function programs() {
+    const dir = `${HOME}/argv`;
+    GLib.mkdir_with_parents(`${dir}/folder`, 0o755);
+    const write = (name, text, mode) => {
+        GLib.file_set_contents(`${dir}/${name}`, text);
+        GLib.chmod(`${dir}/${name}`, mode);
+        return `${dir}/${name}`;
+    };
+    return {
+        game: write('game', '\x7fELF', 0o755),
+        script: write('app.py', 'print(1)\n', 0o644),
+        doc: write('notes.txt', 'text\n', 0o644),
+        folder: `${dir}/folder`,
+    };
+}
+
+test('process: isProgramArg tells programs from other words', () => {
+    const f = programs();
+    const is = process.isProgramArg;
+    ok(is(f.game), 'executable bit');
+    ok(is(f.script), 'a script');
+    ok(is('C:\\Games\\Game.exe') && is('setup.msi'), 'Windows programs');
+    ok(is('sh'), 'a command on PATH');
+    ok(!is(f.doc), 'a document');
+    ok(!is(f.folder), 'a folder');
+    ok(!is(`${f.folder}/missing`), 'nothing there');
+    ok(!is('no-such-command-here'), 'no such command');
+    ok(!is('') && !is('-f') && !is('steam://run/70') && !is('1920'), 'options, URLs, numbers');
+});
+
+test('process: programFromArgv skips what runs the program', () => {
+    const f = programs();
     const p = process.programFromArgv;
     eq(p([]), null);
-    eq(p(['env', 'A=1', '/usr/bin/game', '--x']), {path: '/usr/bin/game'});
+    eq(p(['', f.game, '--x']), {path: f.game, ran: false});
+    eq(p(['env', 'A=1', f.game, '--x']), {path: f.game, ran: true}, 'a wrapper');
+    eq(p(['python3', '-u', f.script, f.doc]), {path: f.script, ran: true}, 'an interpreter');
+    eq(p([f.game, f.doc]), {path: f.game, ran: false}, 'a document it opens');
+    eq(p([f.game, '--config', f.folder]), {path: f.game, ran: false});
+    eq(p(['gamescope', '-w', '1920', '-b', 'sdl', '--', f.game]), {path: f.game, ran: true});
     eq(p(['flatpak', 'run', '--branch=stable', 'Org.Foo.Bar', 'x']), {flatpak: 'org.foo.bar'});
     eq(p(['flatpak', 'run']), null);
-    eq(p(['flatpak', 'info', 'x']), {path: 'info'});
-    eq(p(['wine', 'start', '/unix', '/g/Game.exe']), {path: '/g/Game.exe'});
-    eq(p(['C:\\windows\\system32\\start.exe', '/wait', '/unix', '/g/Game.exe']), {path: '/g/Game.exe'});
-    eq(p(['start', 'x']), {path: 'start'}, '"start" alone is a program');
+    eq(p(['flatpak', '--version']), {path: 'flatpak', ran: false});
+    eq(p(['wine', 'start', '/unix', '/g/Game.exe']), {path: '/g/Game.exe', ran: true});
+    eq(p(['C:\\windows\\system32\\start.exe', '/wait', '/unix', '/g/Game.exe']), {path: '/g/Game.exe', ran: true});
+    eq(p(['start', 'x']), {path: 'start', ran: false}, '"start" alone is a program');
     eq(p(['wine', 'start']), null, 'start with nothing after it');
-    eq(p(['gamescope', '-w', '1920', '--', 'mangohud', '%command%']), {path: '%command%'});
-    eq(p(['gamescope', '-f']), null);
-    eq(p(['steam', 'steam://rungameid/70']), null);
-    eq(p(['xdg-open', 'heroic://launch/x', '1234', '']), null);
+    eq(p(['opener', 'steam://rungameid/70']), null, 'a URL it opens');
+    process.GENERIC_BINARIES.add('mylauncher');
+    eq(p(['mylauncher', '-silent']), null, 'a launcher\'s own');
+    process.GENERIC_BINARIES.delete('mylauncher');
 });
 
 test('process: Wine binaries and paths', () => {

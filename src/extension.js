@@ -27,6 +27,7 @@ import {forgetRead} from './lib/peicon.js';
 import {readProcess} from './lib/process.js';
 import {forgetRounded, roundedIcon} from './lib/shape.js';
 import {cacheDir, copyByContent, findPixmap, findSandboxedIcon} from './lib/util.js';
+import {WindowIcons, xidOf} from './lib/x11.js';
 import {MIRRORS} from './mirror/registry.js';
 import {createSources, envKeys} from './sources/registry.js';
 import {WindowSplitter} from './split.js';
@@ -84,6 +85,10 @@ export default class IconFixExtension extends Extension {
 
         this._buildIndex();
         this._appSystem.connectObject('installed-changed', () => this._queueReindex(), this);
+
+        // The icons X11 windows give themselves (lib/x11.js), read as they
+        // are needed; once one is in, what it may show is looked at again.
+        this._windowIcons = new WindowIcons(xid => this._windowIconFound(xid));
 
         global.display.connectObject('window-created',
             (_display, win) => this._watchWindow(win), this);
@@ -151,6 +156,8 @@ export default class IconFixExtension extends Extension {
         forgetRead();
         forgetBundles();
         forgetRounded();
+        this._windowIcons.destroy();
+        this._windowIcons = null;
 
         // Keep the generated shortcuts: disable() also runs on screen lock.
         for (const mirror of this._mirrors.values())
@@ -374,7 +381,11 @@ export default class IconFixExtension extends Extension {
         this._inTitle = true;
         try {
             const app = this._tracker.get_window_app(win);
-            const placed = app && (app.is_window_backed() ? !!this._cache.get(app)?.result : this._splitter?.moved(win));
+            // Only a name Icon Fix gives (an entry's, or one it found): an
+            // icon alone leaves the title as it is.
+            const result = app?.is_window_backed() ? this._cache.get(app)?.result : null;
+            const placed = app && (app.is_window_backed()
+                ? !!result && (!!result.app || result.nameKind !== 'default') : this._splitter?.moved(win));
             return placed ? shownTitle(title, app.get_name()) : title;
         } finally {
             this._inTitle = false;
@@ -495,8 +506,10 @@ export default class IconFixExtension extends Extension {
                     .find(Boolean) ?? null
                 : null;
             path = pick(this._iconOrder, {
-                desktop: own ?? this._programIcon(info, s => s.name !== 'exe'),
-                exe: this._programIcon(info, s => s.name === 'exe'),
+                desktop: own ?? this._programIcon(info, s => (s.kind ?? 'desktop') === 'desktop'),
+                // What the program carries: its .exe's icon, else the one
+                // its running window has.
+                exe: this._programIcon(info, s => s.kind === 'exe') ?? this._appWindowIcon(app),
             }).value;
         }
         const shown = path ? new Gio.FileIcon({file: Gio.File.new_for_path(path)}) : icon;
@@ -554,6 +567,35 @@ export default class IconFixExtension extends Extension {
     }
 
     // Asks the sources (those which) for the icon of what an entry launches.
+    // The icon a running app's X11 window gives itself (lib/x11.js), or
+    // null.
+    _appWindowIcon(app) {
+        return Shell.App.prototype.get_windows.call(app).map(win => this._windowIcon(win)).find(Boolean) ?? null;
+    }
+
+    _windowIcon(win) {
+        return this._windowIcons?.get(xidOf(win.get_description())) ?? null;
+    }
+
+    // An X11 window's icon came in: what its windows show is worked out
+    // again (the app GNOME gave each, and the one it may be moved to).
+    _windowIconFound(xid) {
+        const apps = new Set();
+        for (const win of this._windows) {
+            if (xidOf(win.get_description()) !== xid)
+                continue;
+            for (const app of [this._splitter?.gnomeApp(win), this._tracker.get_window_app(win)].filter(Boolean)) {
+                this._cache.delete(app);
+                apps.add(app);
+            }
+        }
+        if (!apps.size)
+            return;
+        this._splitter?.recheckAll();
+        for (const app of apps)
+            this._queueNotify(app);
+    }
+
     _programIcon(info, which) {
         // Gio.DesktopAppInfo moved to GioUnix in newer GLib; duck-type it.
         const exec = typeof info.get_string === 'function' ? info.get_string('Exec') : null;
@@ -609,7 +651,7 @@ export default class IconFixExtension extends Extension {
     // changes it. {gicon, name, tag, iconKind, nameKind, titled}: null for
     // GNOME's own; whole: the same with GNOME's own filled in.
     _choose(entryApp, fallbacks, host, title = null) {
-        const shown = fallbacks.map(f => ({exe: f.source === 'exe', look: this._realize(f)})).filter(f => f.look);
+        const shown = fallbacks.map(f => ({exe: f.kind === 'exe', look: this._realize(f)})).filter(f => f.look);
         const first = (exe, key) => shown.filter(f => f.exe === exe).map(f => f.look[key]).find(Boolean) ?? null;
         const icon = pick(this._iconOrder, {
             desktop: entryApp ? this._entryIcon(entryApp)?.gicon ?? this._gnomeIcon(entryApp) : first(false, 'gicon'),
@@ -698,7 +740,7 @@ export default class IconFixExtension extends Extension {
         // Only the first icon and name of each kind can be the one shown.
         const taken = {desktop: {icon: !!headId, name: !!headId}, exe: {icon: false, name: false}};
         const listed = [...retitled, ...head, ...fallbacks.map(f => {
-            const kind = f.source === 'exe' ? 'exe' : 'desktop';
+            const kind = f.kind;
             const icon = toString(this._realize(f)?.gicon);
             // The program's file name, when it is the name shown.
             const name = f.name ?? (f.fileName && f.fileName === look.name ? f.fileName : null);
@@ -730,6 +772,7 @@ export default class IconFixExtension extends Extension {
             gtkId: win.get_gtk_application_id(),
             ...sandboxed ? {launcherSandbox: sandbox} : {sandboxId: sandbox},
             proc: this._procInfo(win.get_pid()),
+            windowIcon: this._windowIcon(win),
         }, all);
     }
 
@@ -795,6 +838,7 @@ export default class IconFixExtension extends Extension {
             'unmanaged', () => {
                 win.disconnectObject(this);
                 this._windows.delete(win);
+                this._windowIcons?.forget(xidOf(win.get_description()));
                 const pid = win.get_pid();
                 if (![...this._windows].some(w => w.get_pid() === pid))
                     this._procs.delete(pid);
@@ -827,6 +871,13 @@ export default class IconFixExtension extends Extension {
                 if (typeof actor.icon?.update === 'function')
                     actor.icon.update();
                 actor.icon?.label?.set_text?.(actor.app.get_name());
+            }
+            // A window's preview in the overview made before its icon was
+            // known (an X11 window's own icon comes in later).
+            if (actor.metaWindow && actor._icon instanceof St.Icon) {
+                const app = this._tracker.get_window_app(actor.metaWindow);
+                if (apps.has(app))
+                    actor._icon.gicon = app.get_icon();
             }
             // The dash's item around an app icon carries the tooltip.
             if (apps.has(actor.child?.app) && typeof actor.setLabelText === 'function')

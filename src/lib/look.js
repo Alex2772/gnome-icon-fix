@@ -4,7 +4,8 @@
 //
 //   desktop: the game's .desktop entry (Icon=, Name=), or, without one,
 //            what its launcher knows (Lutris' icon, Heroic's title...)
-//   exe:     what the Windows program holds (lib/peicon.js)
+//   exe:     what the program carries itself: a Windows .exe's icon and
+//            name (lib/peicon.js), an X11 window's own icon (lib/x11.js)
 //   default: GNOME's own: the launcher's icon and name, or a generic one
 
 export const KINDS = ['desktop', 'exe', 'default'];

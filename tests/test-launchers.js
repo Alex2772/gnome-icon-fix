@@ -31,8 +31,8 @@ test('launchers: described as data, one engine for all', () => {
     eq(LAUNCHERS.map(d => d.name), ['heroic', 'steam', 'bottles', 'lutris']);
     ok(LAUNCHERS.every(d => d.library.length && d.shortcut && d.sandbox), 'each says where its games are and how it names them');
     ok(sources.filter(s => s instanceof LauncherSource).length === 4);
-    ok(['steam', 'lutris', 'bottles-cli', 'heroic', 'reaper'].every(b => GENERIC_BINARIES.has(b)), 'their programs say nothing');
-    eq(S('lutris').envKeys, ['STEAM_COMPAT_DATA_PATH', 'LUTRIS_GAME_UUID', 'GAME_NAME']);
+    ok(['steam', 'lutris', 'bottles-cli', 'heroic'].every(b => GENERIC_BINARIES.has(b)), 'their programs say nothing');
+    eq(S('lutris').envKeys, ['WINEPREFIX', 'STEAM_COMPAT_DATA_PATH', 'LUTRIS_GAME_UUID', 'GAME_NAME']);
 });
 
 test('launchers: the engine\'s pieces', () => {
@@ -386,7 +386,7 @@ test('launchers: a launcher described with the least there is', () => {
             {dirs: () => [dir], match: /\.yml$/, format: 'yaml', records: doc => ({fields: {key: 'y'}, name: String(Object.keys(doc).length)})},
         ],
     });
-    eq([minimal.sandbox, minimal.envKeys], [null, ['STEAM_COMPAT_DATA_PATH', 'MINIMAL']]);
+    eq([minimal.sandbox, minimal.envKeys], [null, ['WINEPREFIX', 'STEAM_COMPAT_DATA_PATH', 'MINIMAL']]);
     eq(minimal.game(wine({MINIMAL: 'a'})).fields.key, ['a'], 'named, among records without that field');
     const records = minimal.records();
     const a = records.find(r => r.fields.key?.[0] === 'a');

@@ -153,6 +153,14 @@ test('matcher: titles and folder guesses', () => {
     ctx.launcher = 'y';
     eq(guessPaths(ctx, {name: 'x'}), []);
     eq(guessPaths(ctx, {name: 'y'}), ['/a/b', '/c']);
+    // The process's own file counts unless it runs the program.
+    const paths = (argv, exe) => windowContext({proc: {pid: 0, argv, exe, cwd: null, env: {}}}).paths;
+    eq(paths(['/a/b'], '/a/b.real'), ['/a/b', '/a/b.real']);
+    eq(paths(['C:\\g\\game.exe'], '/usr/bin/wine64-preloader'), []);
+    eq(paths(['/a/b', 'steam://x'], '/a/steam'), [], 'a launcher\'s own');
+    eq(paths(['steam', '-silent'], '/a/steam'), [], 'a launcher\'s own');
+    eq(paths(['/a/b'], null), ['/a/b']);
+    eq(paths(['env', '/bin/sh'], '/usr/bin/env'), ['/bin/sh'], 'what ran it');
 });
 
 test('matcher: what found an entry, and every fallback with its source', () => {

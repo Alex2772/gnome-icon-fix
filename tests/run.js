@@ -18,6 +18,7 @@ import './test-sources.js';
 import './test-launchers.js';
 import './test-matcher.js';
 import './test-mirrors.js';
+import './test-x11.js';
 
 filter(GLib.getenv('TEST_FILTER'));
 const failed = await run();

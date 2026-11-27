@@ -49,7 +49,7 @@ const QR_SIZE = 220;
 // The rows of the icon and name orders (lib/look.js)
 const ICON_KINDS = {
     desktop: {title: '.desktop icon', subtitle: 'Icon= of the game\'s .desktop file, or the icon its launcher keeps for it'},
-    exe: {title: 'Application icon', subtitle: 'The icon inside the game\'s program (a Windows .exe)'},
+    exe: {title: 'Application icon', subtitle: 'The icon the program carries: inside its Windows .exe, or the one it gives its window'},
     default: {title: 'Default icon', subtitle: 'What GNOME shows by itself: the launcher\'s icon, or a generic one'},
 };
 const NAME_KINDS = {

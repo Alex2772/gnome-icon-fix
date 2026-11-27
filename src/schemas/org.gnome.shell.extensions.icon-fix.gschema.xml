@@ -14,7 +14,7 @@
     <key name="icon-order" type="as">
       <default>['desktop', 'exe', 'default']</default>
       <summary>Where a game's icon comes from, first choice first</summary>
-      <description>For windows GNOME can't place by itself: "desktop" is the icon of the game's .desktop file (or the one its launcher keeps), "exe" the icon inside its Windows program, "default" what GNOME shows by itself. The first one there is is used; nothing after "default" ever is.</description>
+      <description>For windows GNOME can't place by itself: "desktop" is the icon of the game's .desktop file (or the one its launcher keeps), "exe" the icon the program carries (inside its Windows .exe, or the one an X11 program gives its window), "default" what GNOME shows by itself. The first one there is is used; nothing after "default" ever is.</description>
     </key>
     <key name="name-order" type="as">
       <default>['exe', 'desktop', 'default']</default>
