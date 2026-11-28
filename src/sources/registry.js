@@ -47,7 +47,6 @@ import {ExeSource} from './exe.js';
 import {LauncherSource} from './launcher.js';
 import {PackagingSource} from './packaging.js';
 import {ThemeSource} from './theme.js';
-import {ToolkitSource} from './toolkit.js';
 import {WindowSource} from './window.js';
 
 export function createSources() {
@@ -55,12 +54,10 @@ export function createSources() {
         ...LAUNCHERS.map(desc => new LauncherSource(desc)),
         new PackagingSource(),
         // Fallbacks only: whatever the launchers know comes first, then an
-        // icon named after the window, then the .exe's, then the window's,
-        // then its toolkit's logo.
+        // icon named after the window, then the .exe's, then the window's.
         new ThemeSource(),
         new ExeSource(),
         new WindowSource(),
-        new ToolkitSource(),
     ];
 }
 

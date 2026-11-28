@@ -144,20 +144,6 @@ export function mappedProgram(pid, program) {
     return null;
 }
 
-// The shared libraries a process has loaded (/proc/<pid>/maps), each
-// once; [] if they can't be read.
-export function mappedLibraries(pid, procDir = '/proc') {
-    if (!(pid > 0))
-        return [];
-    let maps;
-    try {
-        maps = decoder.decode(GLib.file_get_contents(`${procDir}/${pid}/maps`)[1]);
-    } catch {
-        return [];
-    }
-    return [...new Set(maps.match(/\/\S*\/lib[^/\s]+\.so(?:\.[\d.]+)?$/gm) ?? [])];
-}
-
 // Chromium and Electron programs rewrite their process title: the whole
 // command line becomes one string ("/opt/App/app --no-sandbox"), and the
 // environment after it reads empty. Split such a title back into argv at
