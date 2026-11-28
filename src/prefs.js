@@ -248,6 +248,15 @@ export default class IconFixPreferences extends ExtensionPreferences {
         sync();
         group.add(round);
         group.add(radius);
+
+        const titles = new Adw.SwitchRow({
+            title: 'Name games in window lists',
+            subtitle: 'A game a launcher (Steam, Heroic, Lutris...) started is called by its app\'s name, ' +
+                'not its own window title, in Alt+Tab, the overview and window lists. ' +
+                'Off: no window title is touched.',
+        });
+        settings.bind('rename-titles', titles, 'active', Gio.SettingsBindFlags.DEFAULT);
+        group.add(titles);
         return group;
     }
 

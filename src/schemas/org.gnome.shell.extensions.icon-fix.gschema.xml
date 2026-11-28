@@ -37,6 +37,11 @@
       <summary>Windows excluded from Icon Fix, by WM_CLASS</summary>
       <description>Windows whose WM_CLASS class or instance (in any case) is one of these keep the app, icon and name GNOME gives them.</description>
     </key>
+    <key name="rename-titles" type="b">
+      <default>true</default>
+      <summary>Show a game's name as its window title</summary>
+      <description>A window a launcher (Steam, Heroic, Lutris...) started is called by its app's name in the window switcher, the overview and window lists, not by the game's own title. Off: no window title is touched.</description>
+    </key>
     <key name="debug-logging" type="b">
       <default>false</default>
       <summary>Write debug details to the system journal</summary>

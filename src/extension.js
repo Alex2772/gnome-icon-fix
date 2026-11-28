@@ -333,12 +333,35 @@ export default class IconFixExtension extends Extension {
             };
         });
 
-        // Window titles, for every part of the Shell (and other
-        // extensions) showing them next to the app's name: the window
-        // switcher, the overview, window lists. Icon Fix itself reads the
-        // real one (_rawTitle()).
+        // The window's own title, until (and unless) titles are patched.
+        this._rawTitle = win => win.get_title();
+        this._settings.connectObject('changed::rename-titles', () => this._syncTitles(true), this);
+        this._syncTitles(false);
+    }
+
+    // Window titles are patched only while "rename-titles" is on, and then
+    // for every part of the Shell (and other extensions) showing them next
+    // to the app's name: the window switcher, the overview, window lists.
+    // Icon Fix itself reads the real one (_rawTitle()).
+    _syncTitles(notify) {
+        const on = this._settings.get_boolean('rename-titles');
+        if (on === !!this._titleInjections)
+            return;
+        if (on)
+            this._patchTitles();
+        else
+            this._unpatchTitles();
+        if (notify) {
+            for (const actor of global.get_window_actors())
+                actor.meta_window.notify('title');
+        }
+    }
+
+    _patchTitles() {
+        const ext = this;
         const winProto = Meta.Window.prototype;
-        this._injections.overrideMethod(winProto, 'get_title', original => {
+        this._titleInjections = new InjectionManager();
+        this._titleInjections.overrideMethod(winProto, 'get_title', original => {
             ext._rawTitle = win => original.call(win);
             return function () {
                 return ext._shownTitle(this, original.call(this));
@@ -372,9 +395,9 @@ export default class IconFixExtension extends Extension {
         }
     }
 
-    // What a window's title shows (lib/look.js shownTitle()): for a window
+    // What a window's title shows (lib/look.js shownTitle()): for a game
     // Icon Fix placed, one that agrees with its app's name; any other's as
-    // it is.
+    // it is (a browser's tab title is what the window is about).
     _shownTitle(win, title) {
         if (!this._index || this._inTitle)
             return title;
@@ -382,10 +405,14 @@ export default class IconFixExtension extends Extension {
         try {
             const app = this._tracker.get_window_app(win);
             // Only a name Icon Fix gives (an entry's, or one it found): an
-            // icon alone leaves the title as it is.
-            const result = app?.is_window_backed() ? this._cache.get(app)?.result : null;
+            // icon alone leaves the title as it is. And only for a window a
+            // launcher started: a game's title is noise, an ordinary
+            // program's is the point.
+            const cached = app?.is_window_backed() ? this._cache.get(app) : null;
+            const result = cached?.result;
             const placed = app && (app.is_window_backed()
-                ? !!result && (!!result.app || result.nameKind !== 'default') : this._splitter?.moved(win));
+                ? !!result && !!cached.launcher && (!!result.app || result.nameKind !== 'default')
+                : this._splitter?.moved(win));
             return placed ? shownTitle(title, app.get_name()) : title;
         } finally {
             this._inTitle = false;
@@ -402,12 +429,20 @@ export default class IconFixExtension extends Extension {
         }
     }
 
-    _unpatch() {
-        this._injections?.clear();
-        this._injections = null;
+    _unpatchTitles() {
+        this._titleInjections?.clear();
+        this._titleInjections = null;
         for (const [proto, own] of this._titleProperties ?? [])
             Object.defineProperty(proto, 'title', own);
         this._titleProperties = null;
+        // Icon Fix reads the real title through the original again.
+        this._rawTitle = win => win.get_title();
+    }
+
+    _unpatch() {
+        this._unpatchTitles();
+        this._injections?.clear();
+        this._injections = null;
     }
 
     // Returns {app: Shell.App} or {gicon: Gio.Icon | null, name} for a

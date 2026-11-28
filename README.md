@@ -55,7 +55,7 @@ The **General** tab of the preferences sets, for windows GNOME can't place by it
 
 By default icons come from .desktop, then Application, then Default, and names from Application first, then .desktop, then Default. A game whose shortcut was found stays on it in the dock either way, showing the icon and name the order gives while it runs. With Default first for both, Icon Fix leaves such windows as GNOME has them.
 
-The dock, Alt+Tab and the overview always show the same name. A game that renames its own window once it has read your language (The Last of Us™ Part I becoming «Одни из нас™: Часть I») is followed everywhere; a title that only adds to the name (a resolution, a renderer, an FPS counter) is not.
+The dock, Alt+Tab and the overview always show the same name (only for games a launcher started; any other window keeps its own title, and **Name games in window lists** in the preferences turns the renaming off altogether). A game that renames its own window once it has read your language (The Last of Us™ Part I becoming «Одни из нас™: Часть I») is followed everywhere; a title that only adds to the name (a resolution, a renderer, an FPS counter) is not.
 
 ### Rounded icons
 
