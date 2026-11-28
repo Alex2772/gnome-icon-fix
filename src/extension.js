@@ -374,9 +374,9 @@ export default class IconFixExtension extends Extension {
         }
     }
 
-    // What a window's title shows (lib/look.js shownTitle()): for a window
+    // What a window's title shows (lib/look.js shownTitle()): for a game
     // Icon Fix placed, one that agrees with its app's name; any other's as
-    // it is.
+    // it is (a browser's tab title is what the window is about).
     _shownTitle(win, title) {
         if (!this._index || this._inTitle)
             return title;
@@ -384,10 +384,14 @@ export default class IconFixExtension extends Extension {
         try {
             const app = this._tracker.get_window_app(win);
             // Only a name Icon Fix gives (an entry's, or one it found): an
-            // icon alone leaves the title as it is.
-            const result = app?.is_window_backed() ? this._cache.get(app)?.result : null;
+            // icon alone leaves the title as it is. And only for a window a
+            // launcher started: a game's title is noise, an ordinary
+            // program's is the point.
+            const cached = app?.is_window_backed() ? this._cache.get(app) : null;
+            const result = cached?.result;
             const placed = app && (app.is_window_backed()
-                ? !!result && (!!result.app || result.nameKind !== 'default') : this._splitter?.moved(win));
+                ? !!result && !!cached.launcher && (!!result.app || result.nameKind !== 'default')
+                : this._splitter?.moved(win));
             return placed ? shownTitle(title, app.get_name()) : title;
         } finally {
             this._inTitle = false;
