@@ -3,11 +3,9 @@ import * as log from '../src/lib/log.js';
 
 test('log: debug only when enabled, timed returns the result', () => {
     log.setDebug(false);
-    eq(log.isDebug(), false);
     log.debug('not shown');
     eq(log.timed('quiet', () => 1), 1);
     log.setDebug(1);
-    eq(log.isDebug(), true);
     log.debug('shown');
     eq(log.timed('loud', () => 2), 2);
     log.setDebug(false);

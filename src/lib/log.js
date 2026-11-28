@@ -15,10 +15,6 @@ export function setDebug(enabled) {
     debugging = !!enabled;
 }
 
-export function isDebug() {
-    return debugging;
-}
-
 export function debug(message) {
     if (debugging)
         console.log(PREFIX, message);
