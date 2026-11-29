@@ -53,7 +53,10 @@ export class PackagingSource {
         if (bySnap)
             return {id: bySnap};
 
-        const appImage = canonical(ctx.env.APPIMAGE) ?? bundle?.file;
+        // APPIMAGE and APPDIR without a bundle: a program the AppImage's
+        // own one started, which they were handed down to (bundleOf()).
+        const handedDown = ctx.env.APPDIR && !bundle;
+        const appImage = handedDown ? null : canonical(ctx.env.APPIMAGE) ?? bundle?.file;
         const byFile = appImage &&
             (index.exactPath([appImage]) ?? index.lookup(exeStem(appImage)) ?? this._wrapperOf(appImage, index));
         if (byFile)

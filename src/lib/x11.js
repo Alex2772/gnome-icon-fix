@@ -6,7 +6,9 @@
 //
 // Asynchronous only: Xwayland is a client of the Shell too, and a request
 // waiting on it from the Shell's thread could wait on the Shell itself.
-// Only local displays (:N); the cookie comes from XAUTHORITY.
+// Only local displays (:N); the cookie comes from XAUTHORITY. Programs
+// may set or change the icon after their window is shown, so the windows'
+// property changes are watched, as KDE does.
 
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
@@ -20,8 +22,12 @@ Gio._promisify(Gio.OutputStream.prototype, 'write_all_async');
 
 const COOKIE = 'MIT-MAGIC-COOKIE-1';
 const CARDINAL = 6;
+const CHANGE_WINDOW_ATTRIBUTES = 2;
 const INTERN_ATOM = 16;
 const GET_PROPERTY = 20;
+const PROPERTY_NOTIFY = 28;
+const CW_EVENT_MASK = 1 << 11;
+const PROPERTY_CHANGE_MASK = 1 << 22;
 // The most of the property read: 1 MiB of 32-bit values (a 512 px icon).
 const MAX_VALUES = 1 << 18;
 const TIMEOUT_MS = 2000;
@@ -167,50 +173,142 @@ async function readExactly(stream, n, cancellable) {
     return out;
 }
 
-// A reply (32 bytes and what it says follows); an error throws.
-async function reply(input, cancellable) {
-    const head = await readExactly(input, 32, cancellable);
-    if (head[0] !== 1)
-        throw new Error(`X error ${head[1]}`);
-    const more = new DataView(head.buffer).getUint32(4, true) * 4;
-    const out = new Uint8Array(32 + more);
-    out.set(head);
-    out.set(await readExactly(input, more, cancellable), 32);
-    return new DataView(out.buffer);
-}
+// A connection of our own to the X server: requests in turn, each reply
+// to the one that asked for it (by sequence number), events to onEvent
+// (their 32 bytes). Any failure, or a reply that takes longer than
+// timeout ms, closes it: everything waiting fails, and onClosed() is told.
+export class XConnection {
+    constructor(onEvent, onClosed, timeout = TIMEOUT_MS) {
+        this._onEvent = onEvent;
+        this._onClosed = onClosed;
+        this._timeout = timeout;
+        this._cancellable = new Gio.Cancellable();
+        // sequence number -> {resolve, reject, timeout}
+        this._waiting = new Map();
+        this._sequence = 0;
+        this._writing = Promise.resolve();
+        this.closed = false;
+    }
 
-// The window's _NET_WM_ICON values (a Uint32Array), or null without one.
-// socket: the display's socket path; cookie: from cookieFor().
-export async function readIconProperty(socket, cookie, window, cancellable = null) {
-    const connection = await new Gio.SocketClient().connect_async(Gio.UnixSocketAddress.new(socket), cancellable);
-    try {
-        const input = connection.get_input_stream();
-        const output = connection.get_output_stream();
-        await output.write_all_async(setupRequest(cookie), GLib.PRIORITY_DEFAULT, cancellable);
-        const setup = await readExactly(input, 8, cancellable);
-        await readExactly(input, new DataView(setup.buffer).getUint16(6, true) * 4, cancellable);
-        if (setup[0] !== 1)
-            throw new Error('the X server refused the connection');
+    // Connects to socket (a display's) with cookie (from cookieFor()); the
+    // connection once it is set up.
+    async open(socket, cookie) {
+        const until = this._deadline(() => this.close());
+        try {
+            this._connection = await new Gio.SocketClient().connect_async(Gio.UnixSocketAddress.new(socket), this._cancellable);
+            this._input = this._connection.get_input_stream();
+            this._output = this._connection.get_output_stream();
+            await this._output.write_all_async(setupRequest(cookie), GLib.PRIORITY_DEFAULT, this._cancellable);
+            const setup = await readExactly(this._input, 8, this._cancellable);
+            await readExactly(this._input, new DataView(setup.buffer).getUint16(6, true) * 4, this._cancellable);
+            if (setup[0] !== 1)
+                throw new Error('the X server refused the connection');
+        } catch (e) {
+            this.close();
+            throw e;
+        } finally {
+            until.cancel();
+        }
+        this._read().catch(() => this.close());
+        return this;
+    }
 
-        await output.write_all_async(internAtomRequest('_NET_WM_ICON'), GLib.PRIORITY_DEFAULT, cancellable);
-        const atom = (await reply(input, cancellable)).getUint32(8, true);
-        if (!atom)
-            return null;
-        await output.write_all_async(getPropertyRequest(window, atom), GLib.PRIORITY_DEFAULT, cancellable);
-        const property = await reply(input, cancellable);
-        if (property.getUint8(1) !== 32 || property.getUint32(8, true) !== CARDINAL)
-            return null;
-        const count = property.getUint32(16, true);
-        return new Uint32Array(property.buffer.slice(32, 32 + count * 4));
-    } finally {
-        connection.close(null);
+    // Calls expired() unless cancel()ed within timeout ms.
+    _deadline(expired) {
+        let id = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._timeout, () => {
+            id = 0;
+            expired();
+            return GLib.SOURCE_REMOVE;
+        });
+        return {cancel: () => id && GLib.source_remove(id)};
+    }
+
+    // Sends a request; with reply, its reply (a DataView of all of it),
+    // else nothing. An X error fails it.
+    send(bytes, reply = true) {
+        if (this.closed)
+            return Promise.reject(new Error('closed'));
+        const sequence = this._sequence = (this._sequence + 1) & 0xffff;
+        const answer = reply
+            ? new Promise((resolve, reject) => this._waiting.set(sequence,
+                {resolve, reject, timeout: this._deadline(() => this.close())}))
+            : Promise.resolve(null);
+        this._writing = this._writing
+            .then(() => this._output.write_all_async(bytes, GLib.PRIORITY_DEFAULT, this._cancellable))
+            .catch(() => this.close());
+        return answer;
+    }
+
+    async _read() {
+        while (!this.closed) {
+            const head = await readExactly(this._input, 32, this._cancellable);
+            const sequence = new DataView(head.buffer).getUint16(2, true);
+            if (head[0] > 1) {
+                this._onEvent(head);
+                continue;
+            }
+            let answer = head;
+            if (head[0] === 1) {
+                const more = new DataView(head.buffer).getUint32(4, true) * 4;
+                answer = new Uint8Array(32 + more);
+                answer.set(head);
+                answer.set(await readExactly(this._input, more, this._cancellable), 32);
+            }
+            const waiting = this._waiting.get(sequence);
+            if (!waiting)
+                continue; // an error for a request without a reply
+            this._waiting.delete(sequence);
+            waiting.timeout.cancel();
+            if (head[0] === 1)
+                waiting.resolve(new DataView(answer.buffer));
+            else
+                waiting.reject(new Error(`X error ${head[1]}`));
+        }
+    }
+
+    close() {
+        if (this.closed)
+            return;
+        this.closed = true;
+        this._cancellable.cancel();
+        for (const waiting of this._waiting.values()) {
+            waiting.timeout.cancel();
+            waiting.reject(new Error('closed'));
+        }
+        this._waiting.clear();
+        this._connection?.close(null);
+        this._onClosed();
     }
 }
 
-// Window icons as they are found, one request per window; onFound(xid)
-// is called once an icon was saved. env(name): the Shell's DISPLAY and
-// XAUTHORITY, read for each window as Xwayland starts on demand;
-// sockets: where displays listen; timeout: how long one may take (ms).
+// Asks for a window's PropertyNotify events.
+export function selectPropertyChangesRequest(window) {
+    const out = new Uint8Array(16);
+    const view = new DataView(out.buffer);
+    out[0] = CHANGE_WINDOW_ATTRIBUTES;
+    view.setUint16(2, 4, true);
+    view.setUint32(4, window, true);
+    view.setUint32(8, CW_EVENT_MASK, true);
+    view.setUint32(12, PROPERTY_CHANGE_MASK, true);
+    return out;
+}
+
+// The window's _NET_WM_ICON values (a Uint32Array), or null without one.
+// atom: _NET_WM_ICON's.
+export async function readIconProperty(connection, window, atom) {
+    const property = await connection.send(getPropertyRequest(window, atom));
+    if (property.getUint8(1) !== 32 || property.getUint32(8, true) !== CARDINAL)
+        return null;
+    const count = property.getUint32(16, true);
+    return new Uint32Array(property.buffer.slice(32, 32 + count * 4));
+}
+
+// Window icons as they are found and as programs change them (Minecraft
+// gives its window its icon only once it is shown), over one connection
+// kept while there are windows to watch; onFound(xid) is called whenever
+// a window's icon changed. env(name): the Shell's DISPLAY and XAUTHORITY,
+// read when connecting as Xwayland starts on demand; sockets: where
+// displays listen; timeout: how long a reply may take (ms).
 export class WindowIcons {
     constructor(onFound, options = {}) {
         this._onFound = onFound;
@@ -219,8 +317,11 @@ export class WindowIcons {
         this._timeout = options.timeout ?? TIMEOUT_MS;
         // xid -> icon path, or null (none, or failed)
         this._known = new Map();
-        // the requests under way
-        this._pending = new Set();
+        // the windows being read, and those to read again after that
+        this._reading = new Set();
+        this._again = new Set();
+        // {connection, atom} once connected, a promise of it on the way
+        this._x = null;
     }
 
     // The icon path of an X11 window, once read; null until then (and
@@ -230,50 +331,107 @@ export class WindowIcons {
             return null;
         if (!this._known.has(xid)) {
             this._known.set(xid, null);
-            this._read(xid);
+            this._watch(xid);
         }
         return this._known.get(xid);
     }
 
     forget(xid) {
         this._known.delete(xid);
+        // Nothing left to watch: let Xwayland go when it wants to.
+        if (!this._known.size)
+            this._disconnect();
     }
 
     destroy() {
-        for (const cancellable of this._pending)
-            cancellable.cancel();
         this._known.clear();
+        this._disconnect();
     }
 
-    async _read(xid) {
-        const n = displayNumber(this._env('DISPLAY'));
-        if (n === null)
-            return;
-        // Given up after a while, or with all the others on destroy().
-        const cancellable = new Gio.Cancellable();
-        this._pending.add(cancellable);
-        let timeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, this._timeout, () => {
-            timeout = 0;
-            cancellable.cancel();
-            return GLib.SOURCE_REMOVE;
-        });
-        try {
+    _disconnect() {
+        const x = this._x;
+        this._x = null;
+        Promise.resolve(x).then(it => it?.connection.close(), () => {});
+    }
+
+    // The connection and _NET_WM_ICON's atom (null if the server has none).
+    _connect() {
+        this._x ??= (async () => {
+            const n = displayNumber(this._env('DISPLAY'));
+            if (n === null)
+                throw new Error('no local X display');
             let cookie = null;
             try {
                 cookie = cookieFor(GLib.file_get_contents(this._env('XAUTHORITY') ?? '')[1], n);
             } catch {}
-            const icon = biggestIcon(await readIconProperty(`${this._sockets}/X${n}`, cookie, xid, cancellable) ?? []);
-            if (icon && this._known.has(xid)) {
-                this._known.set(xid, saveIcon(icon));
+            const x = {atom: 0};
+            x.connection = new XConnection(event => this._event(event, x.atom), () => this._closed(x.connection), this._timeout);
+            await x.connection.open(`${this._sockets}/X${n}`, cookie);
+            x.atom = (await x.connection.send(internAtomRequest('_NET_WM_ICON'))).getUint32(8, true);
+            return x;
+        })();
+        const x = this._x;
+        x.catch(() => {
+            if (this._x === x)
+                this._x = null;
+        });
+        return x;
+    }
+
+    _closed(connection) {
+        Promise.resolve(this._x).then(it => {
+            if (it?.connection === connection)
+                this._x = null;
+        }, () => {});
+    }
+
+    async _watch(xid) {
+        try {
+            const {connection, atom} = await this._connect();
+            // Forgotten meanwhile (and the connection closed with the last).
+            if (!atom || !this._known.has(xid))
+                return;
+            // Watched before read: no change can slip in between.
+            connection.send(selectPropertyChangesRequest(xid), false);
+            await this._read(xid);
+        } catch {
+            // No icon then: no X server, one that went away.
+        }
+    }
+
+    // An event on the connection; atom: _NET_WM_ICON's there.
+    _event(event, atom) {
+        const view = new DataView(event.buffer);
+        const xid = view.getUint32(4, true);
+        if ((event[0] & 0x7f) === PROPERTY_NOTIFY && view.getUint32(8, true) === atom && this._known.has(xid))
+            this._read(xid);
+    }
+
+    // Reads a window's icon (again after a read under way, if asked to
+    // meanwhile) and tells when it changed.
+    async _read(xid) {
+        if (!this._known.has(xid))
+            return;
+        if (this._reading.has(xid)) {
+            this._again.add(xid);
+            return;
+        }
+        this._reading.add(xid);
+        try {
+            const {connection, atom} = await this._connect();
+            const icon = biggestIcon(await readIconProperty(connection, xid, atom) ?? []);
+            const path = icon ? saveIcon(icon) : null;
+            if (this._known.has(xid) && this._known.get(xid) !== path) {
+                this._known.set(xid, path);
                 this._onFound(xid);
             }
         } catch {
-            // No icon then: a window gone, an X server that went away.
+            // A window gone, an X server that went away.
         } finally {
-            if (timeout)
-                GLib.source_remove(timeout);
-            this._pending.delete(cancellable);
+            this._reading.delete(xid);
         }
+        if (this._again.delete(xid))
+            await this._read(xid);
     }
 }
 

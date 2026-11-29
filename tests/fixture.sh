@@ -316,6 +316,25 @@ printf '924 68 0:120 / %s ro - fuse.Gone.AppImage Gone.AppImage ro\n' "$ESC" > "
 ln -s "$M/foo" "$P/100/exe"
 ln -s "$F/Applications/Foo-1.0.AppImage" "$P/104/exe"
 ln -s "$F/elsewhere/Foo-1.0.AppImage" "$P/300/exe"
+# Who started whom (stat: "pid (name) state ppid ..."): 110, a host program
+# Foo started (a game a launcher runs); 120, one its AppRun runs through a
+# shell; 130 and 131, each other's parent; 140, under a parent with no exe.
+mkdir -p "$P/110" "$P/120" "$P/121" "$P/130" "$P/131" "$P/140" "$P/141"
+stat() { printf '%s (%s) S %s 1 1 0\n' "$1" "$2" "$3" > "$P/$1/stat"; }
+stat 100 'foo' 104
+stat 104 'Foo-1.0.AppImage' 1
+stat 110 'java) (x' 100
+stat 120 'java' 121
+stat 121 'AppRun' 104
+stat 130 'a' 131
+stat 131 'b' 130
+stat 140 'c' 141
+stat 141 'd' 0
+ln -s /usr/bin/true "$P/110/exe"
+ln -s /usr/bin/true "$P/120/exe"
+ln -s /usr/bin/sh "$P/121/exe"
+ln -s /usr/bin/true "$P/130/exe"
+ln -s /usr/bin/true "$P/131/exe"
 # A Flatpak app no launcher list knows, keeping icons of its own
 mkdir -p "$F/.var/app/org.example.Runner/data/icons/hicolor/scalable/apps" "$F/.var/app/org.example.Empty/data"
 printf '<svg xmlns="http://www.w3.org/2000/svg"/>' > "$F/.var/app/org.example.Runner/data/icons/hicolor/scalable/apps/runner_game.svg"

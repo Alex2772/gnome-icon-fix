@@ -2,7 +2,8 @@ import GLib from 'gi://GLib';
 
 import {HOME, eq, ok, short, test} from './harness.js';
 import {
-    appDirOf, appImageServing, bundleIcon, bundleOf, forgetBundles, keepIcon, mountSource, parseEntry, snapDirOf,
+    appDirOf, appImageServing, bundleIcon, bundleOf, forgetBundles, keepIcon, mountSource, parentOf, parseEntry, snapDirOf,
+    startedFromBundle,
 } from '../src/lib/bundle.js';
 
 const MOUNT = `${HOME}/tmp/.mount_Foo AbC`;
@@ -75,6 +76,18 @@ test('bundle: icons inside a bundle, kept outside it', () => {
     }
 });
 
+test('bundle: who started a process', () => {
+    eq([parentOf(110, PROC), parentOf(100, PROC), parentOf(104, PROC), parentOf(5, PROC)], [100, 104, 1, 0]);
+    eq(startedFromBundle(110, MOUNT, PROC), true);
+    eq(startedFromBundle(120, MOUNT, PROC), false, 'through AppRun\'s shell');
+    eq(startedFromBundle(130, MOUNT, PROC), false, 'parents in a loop');
+    eq(startedFromBundle(140, MOUNT, PROC), false, 'a parent with no program');
+    eq(startedFromBundle(5, MOUNT, PROC), false, 'gone');
+    const self = Number(GLib.file_read_link('/proc/self'));
+    ok(parentOf(self) > 0, 'this very process, in /proc');
+    eq(startedFromBundle(self, MOUNT), false);
+});
+
 test('bundle: what a process runs from', () => {
     forgetBundles();
     const foo = bundleOf(proc(`${MOUNT}/foo`, {}, 100), PROC);
@@ -87,6 +100,10 @@ test('bundle: what a process runs from', () => {
     forgetBundles();
     eq(bundleOf(proc('/x', {APPDIR: MOUNT, APPIMAGE: `${HOME}/elsewhere/Foo-1.0.AppImage`}, 7)).file,
         `${HOME}/elsewhere/Foo-1.0.AppImage`, 'by APPDIR and APPIMAGE when they are there');
+    forgetBundles();
+    const env = {APPDIR: MOUNT, APPIMAGE: `${HOME}/Applications/Foo-1.0.AppImage`};
+    eq(bundleOf(proc('/usr/bin/true', env, 110), PROC), null, 'a program Foo started');
+    eq(bundleOf(proc('/usr/bin/true', env, 120), PROC).root, MOUNT, 'one its AppRun runs');
     forgetBundles();
     eq(bundleOf(proc(null, {}, 7, [`${HOME}/tmp/.mount_Bare/AppRun`])).entry, null, 'by argv; no entry');
     eq(bundleOf(proc('/x', {APPDIR: '/nope'})), null);

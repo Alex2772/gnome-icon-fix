@@ -4,10 +4,13 @@
 // from ~/Applications), its own entry still says what it is called and
 // which icon it has.
 //
-// A bundle is found from the program's path, never from its environment
-// alone: Electron and Chromium programs (most AppImages) write their
-// process title over the environment, so /proc/<pid>/environ reads empty
-// and APPIMAGE, APPDIR and SNAP are gone.
+// A bundle is found from the program's path first: Electron and Chromium
+// programs (most AppImages) write their process title over the
+// environment, so /proc/<pid>/environ reads empty and APPIMAGE, APPDIR and
+// SNAP are gone. From APPDIR only for a host program the AppImage itself
+// runs (an AppRun that runs the system's java or python), not for one the
+// bundled program started: every program it starts inherits APPDIR (a
+// game a launcher AppImage runs is that game, not the launcher).
 //
 //   AppImage: the program runs from the image's mount (/tmp/.mount_XXXX),
 //       whose root holds AppRun, the entry (*.desktop) and the icons
@@ -112,6 +115,35 @@ export function appImageServing(pid, root, procDir) {
     return best?.exe ?? null;
 }
 
+// The parent of a process, from /proc/<pid>/stat ("pid (name) state
+// ppid ..."; the name may hold anything), or 0.
+export function parentOf(pid, procDir = '/proc') {
+    try {
+        const stat = decoder.decode(GLib.file_get_contents(`${procDir}/${pid}/stat`)[1]);
+        return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]) || 0;
+    } catch {
+        return 0;
+    }
+}
+
+// Whether a program running from the bundle at root started the process
+// (one of its parents runs from there).
+export function startedFromBundle(pid, root, procDir = '/proc') {
+    const seen = new Set();
+    for (let p = parentOf(pid, procDir); p > 1 && !seen.has(p); p = parentOf(p, procDir)) {
+        seen.add(p);
+        let exe;
+        try {
+            exe = GLib.file_read_link(`${procDir}/${p}/exe`).replace(/ \(deleted\)$/, '');
+        } catch {
+            continue;
+        }
+        if (isUnder(exe, root))
+            return true;
+    }
+    return false;
+}
+
 // An icon a bundle's entry names, as a path inside the bundle, or null.
 // Icon= may be a path (${SNAP} standing for the bundle's root) or a name
 // looked up in the bundle's own icon folders.
@@ -162,8 +194,9 @@ const LAYOUTS = {
 };
 
 // The bundle a process runs from: {kind, root, file, entry, icon}, or
-// null. file: the AppImage file (null for a Snap); entry: see parseEntry().
-// proc: from readProcess(); procDir: where /proc is.
+// null (also for a program the bundled one started, see above). file: the
+// AppImage file (null for a Snap); entry: see parseEntry(). proc: from
+// readProcess(); procDir: where /proc is.
 export function bundleOf(proc, procDir = '/proc') {
     const programs = [proc.exe, proc.argv[0]].filter(Boolean);
     let root = null;
@@ -181,6 +214,8 @@ export function bundleOf(proc, procDir = '/proc') {
     if (!root && proc.env.APPDIR && appDirOf(`${proc.env.APPDIR}/AppRun`)) {
         root = canonical(proc.env.APPDIR);
         kind = 'appimage';
+        if (startedFromBundle(proc.pid, root, procDir))
+            return null;
     }
     if (!root)
         return null;

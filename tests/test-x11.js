@@ -33,20 +33,29 @@ function reply(head, data = new Uint8Array()) {
 }
 
 // A fake X server on display :n: answers the setup, InternAtom and
-// GetProperty as mode says. Returns {mode, cookies, stop()}.
+// GetProperty as mode says, and keeps who asked for which window's
+// property changes. Returns {mode, icons, cookies, selected, notify(), stop()}.
 function fakeServer(n) {
     GLib.mkdir_with_parents(SOCKETS, 0o755);
     GLib.unlink(`${SOCKETS}/X${n}`);
-    const server = {mode: 'icon', cookies: [], connections: []};
+    const server = {mode: 'icon', icons: new Map([[0x400007, ICON]]), cookies: [], selected: [], clients: []};
     const service = new Gio.SocketService();
     service.add_address(Gio.UnixSocketAddress.new(`${SOCKETS}/X${n}`), Gio.SocketType.STREAM,
         Gio.SocketProtocol.DEFAULT, null);
     service.connect('incoming', (_s, connection) => {
-        server.connections.push(connection);
         serve(connection, server).catch(() => {});
         return true;
     });
     service.start();
+    // A PropertyNotify (sent: as a SendEvent) to every client.
+    server.notify = (window, atom = ATOM, code = 28) => {
+        const event = new Uint8Array(32);
+        event[0] = code;
+        new DataView(event.buffer).setUint32(4, window, true);
+        new DataView(event.buffer).setUint32(8, atom, true);
+        for (const send of server.clients)
+            send(event);
+    };
     server.stop = () => {
         service.stop();
         service.close();
@@ -57,7 +66,11 @@ function fakeServer(n) {
 async function serve(connection, server) {
     const input = connection.get_input_stream();
     const output = connection.get_output_stream();
-    const send = bytes => output.write_all_async(bytes, GLib.PRIORITY_DEFAULT, null);
+    let writing = Promise.resolve();
+    const send = bytes => {
+        writing = writing.then(() => output.write_all_async(bytes, GLib.PRIORITY_DEFAULT, null));
+        return writing;
+    };
     const head = await readN(input, 12);
     const view = new DataView(head.buffer);
     const [nameLength, dataLength] = [view.getUint16(6, true), view.getUint16(8, true)];
@@ -71,31 +84,47 @@ async function serve(connection, server) {
         connection.close(null);
         return;
     }
+    if (server.mode === 'stall-setup')
+        return;
     await send(new Uint8Array([1, 0, 11, 0, 0, 0, 1, 0, 0, 0, 0, 0]));
-    for (;;) {
+    server.clients.push(bytes => send(bytes).catch(() => {}));
+    for (let sequence = 1; ; sequence++) {
         const request = await readN(input, 4);
         if (!request)
             return;
         const rest = await readN(input, new DataView(request.buffer).getUint16(2, true) * 4 - 4);
+        const window = new DataView(rest.buffer).getUint32(0, true);
+        const answer = new Uint8Array(32);
+        const av = new DataView(answer.buffer);
+        av.setUint16(2, sequence, true);
+        if (request[0] === 2) {
+            server.selected.push(window);
+            // Only an error ever answers it: a window that is gone.
+            if (!server.icons.has(window) && window === 0x666) {
+                answer[0] = 0;
+                answer[1] = 3;
+                await send(answer);
+            }
+            continue;
+        }
         if (server.mode === 'stall')
             continue;
+        if (server.mode === 'slow')
+            await settle(50);
+        answer[0] = 1;
         if (request[0] === 16) {
-            const atom = new Uint8Array(32);
-            atom[0] = 1;
-            new DataView(atom.buffer).setUint32(8, server.mode === 'no-atom' ? 0 : ATOM, true);
-            await send(atom);
+            av.setUint32(8, server.mode === 'no-atom' ? 0 : ATOM, true);
+            await send(answer);
         } else if (server.mode === 'error') {
-            await send(new Uint8Array(32).fill(3, 1, 2));
+            answer[0] = 0;
+            answer[1] = 3;
+            await send(answer);
         } else {
-            const window = new DataView(rest.buffer).getUint32(0, true);
-            const values = server.mode === 'icon' && window === 0x400007 ? ICON : new Uint32Array();
-            const property = new Uint8Array(32);
-            property[0] = 1;
-            property[1] = server.mode === 'format8' ? 8 : 32;
-            const pv = new DataView(property.buffer);
-            pv.setUint32(8, server.mode === 'atom-type' ? 4 : 6, true);
-            pv.setUint32(16, values.length, true);
-            await send(reply(property, new Uint8Array(values.buffer)));
+            const values = server.icons.get(window) ?? new Uint32Array();
+            answer[1] = server.mode === 'format8' ? 8 : 32;
+            av.setUint32(8, server.mode === 'atom-type' ? 4 : 6, true);
+            av.setUint32(16, values.length, true);
+            await send(reply(answer, new Uint8Array(values.buffer)));
         }
     }
 }
@@ -168,28 +197,71 @@ test('x11: the biggest icon, as a picture', () => {
     eq([pixbuf.get_width(), pixbuf.get_height(), pixbuf.get_has_alpha()], [2, 1, true]);
 });
 
-test('x11: reading a window\'s icon from the server', async () => {
+const settle = (ms = 200) => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
+    resolve();
+    return GLib.SOURCE_REMOVE;
+}));
+
+async function fails(promise) {
+    try {
+        await promise;
+    } catch {
+        return true;
+    }
+    return false;
+}
+
+test('x11: a connection of our own', async () => {
     const server = fakeServer(5);
     const socket = `${SOCKETS}/X5`;
     const cookie = {name: new TextEncoder().encode('MIT-MAGIC-COOKIE-1'), data: new TextEncoder().encode('secret')};
+    const events = [];
+    let closed = 0;
+    const open = (timeout = 2000) => new x11.XConnection(e => events.push(e), () => closed++, timeout).open(socket, cookie);
     try {
-        eq([...await x11.readIconProperty(socket, cookie, 0x400007)], [...ICON]);
+        const c = await open();
         eq(server.cookies.at(-1), 'secret');
-        eq([...await x11.readIconProperty(socket, null, 0x123)], [], 'a window without one');
-        for (const mode of ['no-atom', 'format8', 'atom-type']) {
+        const atom = (await c.send(x11.internAtomRequest('_NET_WM_ICON'))).getUint32(8, true);
+        eq(atom, ATOM);
+        eq([...await x11.readIconProperty(c, 0x400007, atom)], [...ICON]);
+        eq([...await x11.readIconProperty(c, 0x123, atom)], [], 'a window without one');
+        eq(await c.send(x11.selectPropertyChangesRequest(0x666), false), null);
+        await settle();
+        eq(server.selected, [0x666]);
+        eq([...await x11.readIconProperty(c, 0x400007, atom)], [...ICON], 'its error is nobody\'s');
+        server.notify(0x400007);
+        await settle();
+        eq(events.map(e => new DataView(e.buffer).getUint32(4, true)), [0x400007]);
+        for (const mode of ['format8', 'atom-type']) {
             server.mode = mode;
-            eq(await x11.readIconProperty(socket, null, 0x400007), null, mode);
+            eq(await x11.readIconProperty(c, 0x400007, atom), null, mode);
         }
-        for (const mode of ['error', 'refuse', 'hang-up']) {
+        server.mode = 'error';
+        ok(await fails(c.send(x11.getPropertyRequest(0x400007, atom))), 'an X error');
+        eq(closed, 0, 'and still open');
+        c.close();
+        c.close();
+        eq(closed, 1, 'closed once');
+        ok(await fails(c.send(x11.internAtomRequest('X'))), 'closed');
+
+        // A reply that never comes.
+        server.mode = 'stall';
+        const slow = await open(100);
+        ok(await fails(slow.send(x11.internAtomRequest('X'))));
+        ok(slow.closed);
+
+        for (const mode of ['refuse', 'hang-up', 'stall-setup']) {
             server.mode = mode;
-            let failed = false;
-            try {
-                await x11.readIconProperty(socket, null, 0x400007);
-            } catch {
-                failed = true;
-            }
-            ok(failed, mode);
+            ok(await fails(open(100)), mode);
         }
+        ok(await fails(new x11.XConnection(() => {}, () => {}).open(`${SOCKETS}/X404`, null)), 'no server');
+
+        // Closed by whoever gets its event.
+        server.mode = 'icon';
+        const quits = await new x11.XConnection(() => quits.close(), () => {}).open(socket, null);
+        server.notify(1);
+        await settle();
+        ok(quits.closed);
     } finally {
         server.stop();
     }
@@ -201,62 +273,108 @@ test('x11: WindowIcons asks the Shell\'s display', () => {
     icons.destroy();
 });
 
-test('x11: WindowIcons reads each window once', async () => {
+test('x11: WindowIcons watches the windows', async () => {
     const server = fakeServer(6);
     GLib.file_set_contents(`${HOME}/xauth`, xauthEntry('6', 'MIT-MAGIC-COOKIE-1', 'six'));
     const vars = {DISPLAY: ':6', XAUTHORITY: `${HOME}/xauth`};
     const found = [];
-    let done;
-    const icons = new x11.WindowIcons(xid => {
-        found.push(xid);
-        done?.();
-    }, {env: name => vars[name], sockets: SOCKETS, timeout: 100});
+    const icons = new x11.WindowIcons(xid => found.push(xid), {env: name => vars[name], sockets: SOCKETS, timeout: 100});
     try {
-        const arrived = new Promise(resolve => {
-            done = resolve;
-        });
         eq(icons.get(0x400007), null, 'not read yet');
         eq(icons.get(null), null);
-        await arrived;
-        eq(found, [0x400007]);
-        ok(icons.get(0x400007).endsWith('.png'));
-        eq(server.cookies, ['six']);
-        icons.forget(0x400007);
-
-        // No icon, no X server, no display: nothing, quietly.
-        const settle = () => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
-            resolve();
-            return GLib.SOURCE_REMOVE;
-        }));
-        icons.get(0x123);
-        delete vars.XAUTHORITY;
         icons.get(0x400010);
         await settle();
-        vars.XAUTHORITY = `${HOME}/missing`;
-        vars.DISPLAY = ':9';
-        icons.get(0x400007);
-        vars.DISPLAY = 'elsewhere:0';
-        icons.get(0x400008);
-        await settle();
-        eq(found, [0x400007]);
-        eq([icons.get(0x123), icons.get(0x400007)], [null, null]);
+        eq(found, [0x400007], 'the one with an icon');
+        const first = icons.get(0x400007);
+        ok(first.endsWith('.png'));
+        eq(server.cookies, ['six'], 'one connection');
+        eq(server.selected, [0x400007, 0x400010], 'watched');
 
-        // The server knows no such property.
-        vars.DISPLAY = ':6';
+        // The program gives its window an icon later (Minecraft), changes
+        // it, sets it again the same; other properties, other windows.
+        server.icons.set(0x400010, new Uint32Array([1, 1, 0xff00ff00]));
+        server.notify(0x400010);
+        await settle();
+        eq(found, [0x400007, 0x400010]);
+        server.icons.set(0x400010, new Uint32Array([1, 1, 0xff0000ff]));
+        server.notify(0x400010, ATOM, 28 | 0x80);
+        server.notify(0x400010);
+        server.notify(0x400010);
+        server.notify(0x400010, 99);
+        server.notify(0x400010, ATOM, 22);
+        server.notify(0x999);
+        await settle();
+        eq(found, [0x400007, 0x400010, 0x400010], 'once per change');
+        ok(icons.get(0x400010) !== first);
+
+        // Forgotten while being read, and read again.
+        server.mode = 'slow';
+        server.notify(0x400010);
+        server.notify(0x400010);
+        await settle(20);
+        icons.forget(0x400010);
+        await settle();
+        eq(found.length, 3);
+        server.mode = 'icon';
+        icons.get(0x400010);
+        await settle();
+        eq(found.length, 4);
+
+        // Forgotten windows aren't read; the last one closes the connection.
+        icons.forget(0x400010);
+        server.notify(0x400010);
+        await settle();
+        eq(found.length, 4);
+        icons.forget(0x400007);
+        await settle();
+        icons.get(0x400007);
+        icons.forget(0x400007);
+        await settle();
+        eq(server.cookies.length, 2, 'a connection each time, none kept');
+
+        // A connection that fails is made anew for the next window.
+        server.mode = 'stall';
+        icons.get(0x400011);
+        await settle();
+        server.mode = 'icon';
+        icons.get(0x400007);
+        await settle();
+        eq(found.length, 5);
+        server.mode = 'error';
+        server.notify(0x400007);
+        await settle();
+        eq(found.length, 5, 'a read that fails');
+        server.mode = 'stall';
+        server.notify(0x400007);
+        await settle();
+        server.mode = 'icon';
+        const before = server.cookies.length;
+        icons.get(0x400012);
+        await settle();
+        eq(server.cookies.length, before + 1, 'one that stopped answering');
+        icons.destroy();
+
+        // No X server, no cookie, no display, no such property: nothing.
         server.mode = 'no-atom';
         icons.get(0x400007);
         await settle();
-        eq(found, [0x400007]);
-
-        // Given up after a while, and on destroy().
-        vars.DISPLAY = ':6';
-        server.mode = 'stall';
-        icons.get(0x400009);
+        delete vars.XAUTHORITY;
+        icons.get(0x400008);
         await settle();
-        icons.get(0x40000a);
+        icons.destroy();
+        vars.DISPLAY = ':9';
+        icons.get(0x400007);
+        await settle();
+        vars.DISPLAY = 'elsewhere:0';
+        icons.get(0x400008);
+        await settle();
+        eq(found.length, 5);
+        // Given up before it failed.
+        vars.DISPLAY = ':9';
+        icons.get(0x400013);
         icons.destroy();
         await settle();
-        eq(found, [0x400007]);
+        icons.destroy();
     } finally {
         server.stop();
     }
