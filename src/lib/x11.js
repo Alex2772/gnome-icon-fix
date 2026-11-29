@@ -31,6 +31,11 @@ const PROPERTY_CHANGE_MASK = 1 << 22;
 // The most of the property read: 1 MiB of 32-bit values (a 512 px icon).
 const MAX_VALUES = 1 << 18;
 const TIMEOUT_MS = 2000;
+// An icon smaller than this is saved scaled up (saveIcon()).
+const SHARP_SIZE = 128;
+// The smallest window icon that looks right in the dock and the overview;
+// for a smaller one a bigger copy is looked for (WindowIcons, better).
+export const GOOD_SIZE = 64;
 
 const encoder = new TextEncoder();
 const pad4 = n => (n + 3) & ~3;
@@ -146,18 +151,29 @@ export function toRgba(icon) {
     return out;
 }
 
-// Writes an icon to ~/.cache/icon-fix/window-icons/<sha1>.png (named after
-// its pixels, so the same icon is one file); its path.
+// Writes an icon to ~/.cache/icon-fix/window-icons/<sha1>-<size>.png (named
+// after its pixels, so the same icon is one file); its path. A small one (Wine's
+// and older games' are 32 px: Minecraft 1.12) is saved scaled up a whole
+// number of times, each pixel a square of them: GNOME then scales it down
+// to the dock's size, sharp, where it would blur 32 px stretched up.
 export function saveIcon(icon) {
     const rgba = toRgba(icon);
-    const dir = cacheDir('window-icons');
-    const path = `${dir}/${GLib.compute_checksum_for_data(GLib.ChecksumType.SHA1, rgba)}.png`;
+    const times = Math.ceil(SHARP_SIZE / Math.min(icon.width, icon.height));
+    const path = iconFile(rgba, `${icon.width * times}x${icon.height * times}`);
     if (!exists(path)) {
-        GLib.mkdir_with_parents(dir, 0o755);
-        GdkPixbuf.Pixbuf.new_from_bytes(new GLib.Bytes(rgba), GdkPixbuf.Colorspace.RGB, true, 8,
-            icon.width, icon.height, icon.width * 4).savev(path, 'png', [], []);
+        GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o755);
+        let pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(new GLib.Bytes(rgba), GdkPixbuf.Colorspace.RGB, true, 8,
+            icon.width, icon.height, icon.width * 4);
+        if (times > 1)
+            pixbuf = pixbuf.scale_simple(icon.width * times, icon.height * times, GdkPixbuf.InterpType.NEAREST);
+        pixbuf.savev(path, 'png', [], []);
     }
     return path;
+}
+
+// ~/.cache/icon-fix/window-icons/<sha1 of the icon's pixels>-<what>.png
+export function iconFile(rgba, what) {
+    return `${cacheDir('window-icons')}/${GLib.compute_checksum_for_data(GLib.ChecksumType.SHA1, rgba)}-${what}.png`;
 }
 
 // Exactly n bytes from a stream.
@@ -308,14 +324,21 @@ export async function readIconProperty(connection, window, atom) {
 // kept while there are windows to watch; onFound(xid) is called whenever
 // a window's icon changed. env(name): the Shell's DISPLAY and XAUTHORITY,
 // read when connecting as Xwayland starts on demand; sockets: where
-// displays listen; timeout: how long a reply may take (ms).
+// displays listen; timeout: how long a reply may take (ms); better(xid,
+// icon, path): for a window whose icon is smaller than GOOD_SIZE, a
+// promise of the size of a bigger copy of it ({width, height, rgba}) it
+// saved as path, or 0 (lib/bigger.js); asked once per picture.
 export class WindowIcons {
     constructor(onFound, options = {}) {
         this._onFound = onFound;
         this._env = options.env ?? (name => GLib.getenv(name));
         this._sockets = options.sockets ?? '/tmp/.X11-unix';
         this._timeout = options.timeout ?? TIMEOUT_MS;
-        // xid -> icon path, or null (none, or failed)
+        this._better = options.better ?? null;
+        // the better copies looked for: path -> a promise of its size
+        this._betters = new Map();
+        // xid -> {path, size, from} of its icon (from: the window's own,
+        // path: a bigger copy of it, else the same), or null (none, failed)
         this._known = new Map();
         // the windows being read, and those to read again after that
         this._reading = new Set();
@@ -333,7 +356,12 @@ export class WindowIcons {
             this._known.set(xid, null);
             this._watch(xid);
         }
-        return this._known.get(xid);
+        return this._known.get(xid)?.path ?? null;
+    }
+
+    // How big the window's icon is (its smaller side, px); 0 without one.
+    sizeOf(xid) {
+        return this._known.get(xid)?.size ?? 0;
     }
 
     forget(xid) {
@@ -407,6 +435,19 @@ export class WindowIcons {
             this._read(xid);
     }
 
+    // A bigger copy of a small icon (found) instead, once there is one.
+    async _upgrade(xid, icon, found) {
+        const rgba = toRgba(icon);
+        const path = iconFile(rgba, 'bigger');
+        if (!this._betters.has(path))
+            this._betters.set(path, this._better(xid, {width: icon.width, height: icon.height, rgba}, path));
+        const size = await this._betters.get(path);
+        if (size && this._known.get(xid)?.from === found.path) {
+            this._known.set(xid, {path, size, from: found.path});
+            this._onFound(xid);
+        }
+    }
+
     // Reads a window's icon (again after a read under way, if asked to
     // meanwhile) and tells when it changed.
     async _read(xid) {
@@ -421,10 +462,14 @@ export class WindowIcons {
             const {connection, atom} = await this._connect();
             const icon = biggestIcon(await readIconProperty(connection, xid, atom) ?? []);
             const path = icon ? saveIcon(icon) : null;
-            if (this._known.has(xid) && this._known.get(xid) !== path) {
-                this._known.set(xid, path);
+            const found = icon ? {path, size: Math.min(icon.width, icon.height), from: path} : null;
+            if (this._known.has(xid) && this._known.get(xid)?.from !== found?.path) {
+                this._known.set(xid, found);
                 this._onFound(xid);
             }
+            // Looked for meanwhile: a search may take seconds.
+            if (found && found.size < GOOD_SIZE && this._better && this._known.get(xid)?.path === found.path)
+                this._upgrade(xid, icon, found).catch(() => {});
         } catch {
             // A window gone, an X server that went away.
         } finally {

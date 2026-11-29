@@ -60,9 +60,11 @@ test('packaging: Snap and AppImage', () => {
     eq(t.fallback(ctx({wmClass: 'osu!', wmInstance: 'Osu!', proc: {pid: 0, argv: ['/x/osu'], exe: '/x/osu', cwd: '/', env: {}}})),
         {iconName: ['osu!', 'Osu!', 'osu']});
     eq(t.fallback(ctx({})), null);
-    eq(t.fallback(ctx({wmClass: 'Minecraft 1.21.1', windowIcon: '/icons/window.png',
-        proc: {pid: 0, argv: ['/usr/bin/java'], exe: '/usr/bin/java', cwd: '/', env: {}}})), null,
-    'not for a window with its own icon (java runs Minecraft)');
+    const java = {pid: 0, argv: ['/usr/bin/java'], exe: '/usr/bin/java', cwd: '/', env: {}};
+    eq(t.fallback(ctx({wmClass: 'Minecraft 1.21.1', windowIcon: '/icons/window.png', windowIconSize: 256, proc: java})), null,
+        'not for a window with a good icon of its own (java runs Minecraft)');
+    eq(t.fallback(ctx({wmClass: 'Game', windowIcon: '/icons/window.png', windowIconSize: 32, proc: java})),
+        {iconName: ['Game', 'game', 'java']}, 'but before a small one');
     eq(p.identify(proc({}), idx), null);
     eq(new AppIndex([{id: 'a_b.desktop', name: 'X'}], sources).map('snap').size, 0, 'no Exec');
     eq(p.identify(ctx({proc: {pid: 0, argv: [], exe: '/snap/spotify/85/usr/bin/spotify', cwd: '/', env: {}}}), idx),

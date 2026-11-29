@@ -194,7 +194,12 @@ test('x11: the biggest icon, as a picture', () => {
     ok(path.startsWith(`${HOME}/.cache/icon-fix/window-icons/`) && path.endsWith('.png'), path);
     eq(x11.saveIcon(icon), path, 'the same picture, the same file');
     const pixbuf = GdkPixbuf.Pixbuf.new_from_file(path);
-    eq([pixbuf.get_width(), pixbuf.get_height(), pixbuf.get_has_alpha()], [2, 1, true]);
+    eq([pixbuf.get_width(), pixbuf.get_height(), pixbuf.get_has_alpha()], [256, 128, true], 'scaled up, whole times');
+    const px = pixbuf.get_pixels();
+    eq([...px.slice(0, 4)], [255, 0, 0, 255], 'each pixel a square');
+    eq([...px.slice(127 * 4, 129 * 4)], [255, 0, 0, 255, 0, 255, 0, 128]);
+    const big = x11.saveIcon({width: 128, height: 200, pixels: new Uint32Array(128 * 200).fill(0xff102030)});
+    eq(GdkPixbuf.Pixbuf.get_file_info(big).slice(1), [128, 200], 'big enough as it is');
 });
 
 const settle = (ms = 200) => new Promise(resolve => GLib.timeout_add(GLib.PRIORITY_DEFAULT, ms, () => {
@@ -287,6 +292,7 @@ test('x11: WindowIcons watches the windows', async () => {
         eq(found, [0x400007], 'the one with an icon');
         const first = icons.get(0x400007);
         ok(first.endsWith('.png'));
+        eq([icons.sizeOf(0x400007), icons.sizeOf(0x400010)], [1, 0], 'its smaller side');
         eq(server.cookies, ['six'], 'one connection');
         eq(server.selected, [0x400007, 0x400010], 'watched');
 
@@ -376,6 +382,86 @@ test('x11: WindowIcons watches the windows', async () => {
         await settle();
         icons.destroy();
     } finally {
+        server.stop();
+    }
+});
+
+test('x11: WindowIcons looks for a bigger copy of a small icon', async () => {
+    const server = fakeServer(7);
+    const vars = {DISPLAY: ':7'};
+    const found = [];
+    const asked = [];
+    let answer = 256;
+    let gate = Promise.resolve();
+    const better = (xid, icon, path) => {
+        asked.push([xid, icon.width, icon.height, icon.rgba.length, path.endsWith('-bigger.png')]);
+        const size = answer;
+        return gate.then(() => {
+            if (size < 0)
+                throw new Error('broken');
+            return size;
+        });
+    };
+    const icons = new x11.WindowIcons(xid => found.push(xid), {env: name => vars[name], sockets: SOCKETS, timeout: 100, better});
+    try {
+        server.icons.set(0x400020, ICON);
+        server.icons.set(0x400021, ICON);
+        icons.get(0x400020);
+        await settle();
+        icons.get(0x400021);
+        await settle();
+        eq(asked, [[0x400020, 2, 1, 8, true]], 'once per picture');
+        eq(found, [0x400020, 0x400020, 0x400021, 0x400021], 'its own, then the bigger one');
+        ok(icons.get(0x400021).endsWith('-bigger.png'));
+        eq(icons.sizeOf(0x400021), 256);
+
+        // The same icon set again: nothing changes, nothing is looked for.
+        server.notify(0x400021);
+        await settle();
+        eq(found.length, 4);
+
+        // None bigger, a search that fails, a window changed meanwhile;
+        // a big icon isn't looked for.
+        answer = 0;
+        server.icons.set(0x400022, new Uint32Array([1, 2, 1, 2]));
+        icons.get(0x400022);
+        await settle();
+        eq(icons.sizeOf(0x400022), 1);
+        answer = -1;
+        server.icons.set(0x400023, new Uint32Array([1, 1, 7]));
+        icons.get(0x400023);
+        await settle();
+        eq(icons.sizeOf(0x400023), 1);
+        answer = 256;
+        let open;
+        gate = new Promise(resolve => {
+            open = resolve;
+        });
+        server.icons.set(0x400024, new Uint32Array([1, 1, 9]));
+        icons.get(0x400024);
+        await settle();
+        icons.forget(0x400024);
+        open();
+        await settle();
+        eq(icons.sizeOf(0x400024), 0);
+        const big = new Uint32Array(2 + 64 * 64);
+        big.set([64, 64]);
+        server.icons.set(0x400025, big);
+        const before = asked.length;
+        icons.get(0x400025);
+        await settle();
+        icons.get(0x400026);
+        await settle();
+        eq([icons.sizeOf(0x400025), icons.sizeOf(0x400026), asked.length], [64, 0, before], 'nor none');
+        server.mode = 'slow';
+        server.icons.set(0x400027, new Uint32Array([1, 1, 11]));
+        icons.get(0x400027);
+        await settle(20);
+        icons.forget(0x400027);
+        await settle();
+        eq(asked.length, before, 'nor for a window gone meanwhile');
+    } finally {
+        icons.destroy();
         server.stop();
     }
 });

@@ -23,7 +23,8 @@ const NO_PROCESS = {pid: 0, argv: [], exe: null, cwd: null, env: {}};
 //          C:\Games\Game.exe, and the window class for Wine)
 //   paths: host paths of the program (for Wine, first the .exe it has
 //          mapped, see mappedProgram()); cwd: its working folder
-//   windowIcon: the icon file the window gives itself (lib/x11.js), or null
+//   windowIcon: the icon file the window gives itself (lib/x11.js), or null;
+//          windowIconSize: how big it is (px)
 // Sources may add their own fields to share work between their calls.
 export function windowContext(hints) {
     const proc = hints.proc ?? NO_PROCESS;
@@ -77,6 +78,7 @@ export function windowContext(hints) {
         paths: [...paths],
         cwd: canonical(proc.cwd),
         windowIcon: hints.windowIcon ?? null,
+        windowIconSize: hints.windowIconSize ?? 0,
     };
 }
 
@@ -133,7 +135,7 @@ function identify(index, sources, ctx) {
     return fits(near) ? {id: near, by: 'install folder'} : null;
 }
 
-// hints: {wmClass, wmInstance, gtkId, sandboxId, launcherSandbox, proc, windowIcon}
+// hints: {wmClass, wmInstance, gtkId, sandboxId, launcherSandbox, proc, windowIcon, windowIconSize}
 // Returns {primary, fallbacks, launcher}: primary is {id} of a desktop entry or null;
 // fallbacks (only looked for without a primary) are what the sources would
 // show instead, best first: [{iconName?, icon?, name?, source, kind}]. primary.by

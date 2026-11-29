@@ -19,6 +19,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {Tracer, clearTrace} from './debug/trace.js';
 import {AppIndex, parseExec, tryCall} from './lib/appindex.js';
+import {findBigger, foldersOf} from './lib/bigger.js';
 import * as log from './lib/log.js';
 import {pick, shownTitle, titleName} from './lib/look.js';
 import {forgetBundles} from './lib/bundle.js';
@@ -88,7 +89,9 @@ export default class IconFixExtension extends Extension {
 
         // The icons X11 windows give themselves (lib/x11.js), read as they
         // are needed; once one is in, what it may show is looked at again.
-        this._windowIcons = new WindowIcons(xid => this._windowIconFound(xid));
+        this._windowIcons = new WindowIcons(xid => this._windowIconFound(xid), {
+            better: (xid, icon, path) => this._biggerIcon(xid, icon, path),
+        });
 
         global.display.connectObject('window-created',
             (_display, win) => this._watchWindow(win), this);
@@ -608,6 +611,13 @@ export default class IconFixExtension extends Extension {
         return Shell.App.prototype.get_windows.call(app).map(win => this._windowIcon(win)).find(Boolean) ?? null;
     }
 
+    // A bigger copy of a window's small icon among its program's own files
+    // (lib/bigger.js); a promise of its size, or 0.
+    _biggerIcon(xid, icon, path) {
+        const win = [...this._windows].find(w => xidOf(w.get_description()) === xid);
+        return win ? findBigger(icon, foldersOf(this._procInfo(win.get_pid())), path) : Promise.resolve(0);
+    }
+
     _windowIcon(win) {
         return this._windowIcons?.get(xidOf(win.get_description())) ?? null;
     }
@@ -808,6 +818,7 @@ export default class IconFixExtension extends Extension {
             ...sandboxed ? {launcherSandbox: sandbox} : {sandboxId: sandbox},
             proc: this._procInfo(win.get_pid()),
             windowIcon: this._windowIcon(win),
+            windowIconSize: this._windowIcons?.sizeOf(xidOf(win.get_description())) ?? 0,
         }, all);
     }
 
