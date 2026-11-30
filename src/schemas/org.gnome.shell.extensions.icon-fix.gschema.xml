@@ -37,6 +37,11 @@
       <summary>Windows excluded from Icon Fix, by WM_CLASS</summary>
       <description>Windows whose WM_CLASS class or instance (in any case) is one of these keep the app, icon and name GNOME gives them.</description>
     </key>
+    <key name="chosen-icons" type="a{ss}">
+      <default>{}</default>
+      <summary>Icons picked by hand in the Debug tab, by WM_CLASS</summary>
+      <description>Window class (lowercased) -> the icon its app is shown with instead of the one Icon Fix or GNOME would pick, as a GIcon string (an icon name or a file path). Set from the Debug tab of the preferences.</description>
+    </key>
     <key name="rename-titles" type="b">
       <default>true</default>
       <summary>Show a game's name as its window title</summary>

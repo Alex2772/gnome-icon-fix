@@ -26,10 +26,9 @@ test('lnk: what a shortcut points at', () => {
 
 test('lnk: the raw format', () => {
     const bytes = GLib.file_get_contents(`${DESKTOP}/Wide.lnk`)[1];
-    eq(parseLnk(bytes), {target: 'C:\\Game\\game.exe', relativePath: null, workingDir: null, arguments: '-x',
-        iconLocation: 'C:\\Game\\game.exe', iconIndex: 0});
-    eq(parseLnk(GLib.file_get_contents(`${DESKTOP}/Dll.lnk`)[1]).iconIndex, 3);
-    eq(parseLnk(GLib.file_get_contents(`${DESKTOP}/Ico.lnk`)[1]).workingDir, 'C:\\Game', 'a NUL counted in');
+    eq(parseLnk(bytes), {target: 'C:\\Game\\game.exe', relativePath: null, iconLocation: 'C:\\Game\\game.exe'},
+        'the working folder and arguments stepped over');
+    eq(parseLnk(GLib.file_get_contents(`${DESKTOP}/Ico.lnk`)[1]).iconLocation, 'C:\\Game\\game.ico', 'a NUL counted in');
     eq(parseLnk(new Uint8Array(10)), null);
     eq(prefixOf(GAME), PREFIX);
     eq(prefixOf(`${PREFIX}/drive_c`), PREFIX);

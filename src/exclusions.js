@@ -9,13 +9,7 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 
 import {openWindows} from './debug/page.js';
-
-// Gio.DesktopAppInfo moved to GioUnix in newer GLib.
-let DesktopAppInfo;
-try {
-    DesktopAppInfo = (await import('gi://GioUnix')).default.DesktopAppInfo;
-} catch {}
-DesktopAppInfo ??= Gio.DesktopAppInfo;
+import {DesktopAppInfo} from './lib/appinfo.js';
 
 const APPS_KEY = 'blacklist';
 const CLASSES_KEY = 'blacklist-wm-classes';

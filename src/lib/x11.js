@@ -14,6 +14,7 @@ import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+import {sharpTimes, sharpened} from './shape.js';
 import {cacheDir, exists} from './util.js';
 
 Gio._promisify(Gio.SocketClient.prototype, 'connect_async');
@@ -31,8 +32,6 @@ const PROPERTY_CHANGE_MASK = 1 << 22;
 // The most of the property read: 1 MiB of 32-bit values (a 512 px icon).
 const MAX_VALUES = 1 << 18;
 const TIMEOUT_MS = 2000;
-// An icon smaller than this is saved scaled up (saveIcon()).
-const SHARP_SIZE = 128;
 // The smallest window icon that looks right in the dock and the overview;
 // for a smaller one a bigger copy is looked for (WindowIcons, better).
 export const GOOD_SIZE = 64;
@@ -152,21 +151,17 @@ export function toRgba(icon) {
 }
 
 // Writes an icon to ~/.cache/icon-fix/window-icons/<sha1>-<size>.png (named
-// after its pixels, so the same icon is one file); its path. A small one (Wine's
-// and older games' are 32 px: Minecraft 1.12) is saved scaled up a whole
-// number of times, each pixel a square of them: GNOME then scales it down
-// to the dock's size, sharp, where it would blur 32 px stretched up.
+// after its pixels, so the same icon is one file); its path. A small one
+// (Wine's and older games' are 32 px: Minecraft 1.12) is saved sharpened
+// (lib/shape.js).
 export function saveIcon(icon) {
     const rgba = toRgba(icon);
-    const times = Math.ceil(SHARP_SIZE / Math.min(icon.width, icon.height));
+    const times = sharpTimes(icon.width, icon.height);
     const path = iconFile(rgba, `${icon.width * times}x${icon.height * times}`);
     if (!exists(path)) {
         GLib.mkdir_with_parents(GLib.path_get_dirname(path), 0o755);
-        let pixbuf = GdkPixbuf.Pixbuf.new_from_bytes(new GLib.Bytes(rgba), GdkPixbuf.Colorspace.RGB, true, 8,
-            icon.width, icon.height, icon.width * 4);
-        if (times > 1)
-            pixbuf = pixbuf.scale_simple(icon.width * times, icon.height * times, GdkPixbuf.InterpType.NEAREST);
-        pixbuf.savev(path, 'png', [], []);
+        sharpened(GdkPixbuf.Pixbuf.new_from_bytes(new GLib.Bytes(rgba), GdkPixbuf.Colorspace.RGB, true, 8,
+            icon.width, icon.height, icon.width * 4)).savev(path, 'png', [], []);
     }
     return path;
 }

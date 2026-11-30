@@ -21,15 +21,15 @@ test('peicon: icons of every supported kind, names from version info', () => {
     const clear = [255, 0, 0, 0];
     const cases = {
         'png.exe': ['Png Game', [256, 256, [200, 30, 60, 255], [200, 30, 60, 255]]],
-        'pe32.exe': ['Thirty Two', [48, 48, red, blue]],
-        'bmp24.exe': [null, [16, 16, clear, blue]],
-        'bmp8.exe': [null, [16, 16, clear, blue]],
-        'bmp8-colors.exe': [null, [16, 16, clear, blue]],
-        'bmp4.exe': [null, [16, 16, clear, blue]],
-        'bmp1.exe': [null, [16, 16, clear, blue]],
-        'bmp32-noalpha.exe': [null, [16, 16, clear, blue]],
-        'fallback.exe': [null, [32, 32, red, blue]],
-        'named.exe': [null, [32, 32, red, blue]],
+        'pe32.exe': ['Thirty Two', [144, 144, red, blue]],
+        'bmp24.exe': [null, [128, 128, clear, blue]],
+        'bmp8.exe': [null, [128, 128, clear, blue]],
+        'bmp8-colors.exe': [null, [128, 128, clear, blue]],
+        'bmp4.exe': [null, [128, 128, clear, blue]],
+        'bmp1.exe': [null, [128, 128, clear, blue]],
+        'bmp32-noalpha.exe': [null, [128, 128, clear, blue]],
+        'fallback.exe': [null, [128, 128, red, blue]],
+        'named.exe': [null, [128, 128, red, blue]],
         'bigpng.exe': [null, [256, 1, [200, 30, 60, 255], [200, 30, 60, 255]]],
         'versiononly.exe': ['Described', null],
         'noimage.exe': ['Name Only', null],
@@ -41,7 +41,7 @@ test('peicon: icons of every supported kind, names from version info', () => {
         'huge.exe': [null, null],
         'empty-rsrc.exe': [null, null],
         'oddbmps.exe': [null, null],
-        'tie.exe': [null, [16, 16, red, blue]],
+        'tie.exe': [null, [128, 128, red, blue]],
         'emptytype.exe': [null, null],
         'outrange.exe': [null, null],
         'before.exe': [null, null],
@@ -52,6 +52,16 @@ test('peicon: icons of every supported kind, names from version info', () => {
         eq(info?.name ?? null, name, `${file} name`);
         eq(look(info), picture, `${file} icon`);
     }
+});
+
+test('peicon: small icons kept sharp', () => {
+    // 48 px drawn 3 times bigger, each pixel a square: no blend of red
+    // (top-left) and blue (bottom-right) anywhere.
+    const p = GdkPixbuf.Pixbuf.new_from_file(exeInfo(`${PE}/pe32.exe`, OUT).icon);
+    const px = p.get_pixels();
+    const stride = p.get_rowstride();
+    for (const [x, y] of [[0, 0], [1, 1], [2, 2]])
+        eq([...px.slice(y * stride + x * 4, y * stride + x * 4 + 4)], [255, 0, 0, 255], `pixel ${x},${y}`);
 });
 
 test('peicon: not programs', () => {

@@ -1,7 +1,9 @@
 // Lookup tables over the installed .desktop entries. Built every time the
 // installed apps change (in bursts while Steam installs a game), so building
-// only parses the entries and never touches the disk; sources that need
-// their launcher's files read them later, when a window has to be matched.
+// only parses the entries: the disk is only asked whether the words of an
+// Exec= line are programs (lib/process.js programFromArgv()) and what a
+// Wine menu entry's shortcut (.lnk) starts. Sources that need their
+// launcher's files read them later, when a window has to be matched.
 
 import GLib from 'gi://GLib';
 

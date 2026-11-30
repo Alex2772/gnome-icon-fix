@@ -9,7 +9,8 @@ import GLib from 'gi://GLib';
 
 import {readLnk} from './lnk.js';
 import * as log from './log.js';
-import {exists, fileStamp, readJson} from './util.js';
+import {sharpened} from './shape.js';
+import {cacheDir, exists, fileStamp, readJson} from './util.js';
 
 const RT_ICON = 3;
 const RT_GROUP_ICON = 14;
@@ -39,7 +40,6 @@ class Reader {
 // Limits against broken or hostile files: nothing here may make the Shell
 // read, allocate or loop without bound.
 const MAX_ENTRIES = 4096;
-// type -> name -> language
 const MAX_GROUP_BYTES = 64 << 10;
 const MAX_ICON_BYTES = 4 << 20;
 const MAX_VERSION_BYTES = 256 << 10;
@@ -292,12 +292,12 @@ export function productName(value) {
 
 // What a program was found to hold, saved by an earlier session, is read
 // again when it was saved by an older Icon Fix: 2 reads every language of
-// the version info (names were garbled before).
-const SAVED_VERSION = 2;
+// the version info (names were garbled before), 3 saves small icons
+// sharpened (their PNGs are named after the version too).
+const SAVED_VERSION = 3;
 
-function cacheDir() {
-    return GLib.build_filenamev([GLib.get_user_cache_dir(), 'icon-fix', 'exe-icons']);
-}
+// ~/.cache/icon-fix/exe-icons
+const exeIconsDir = () => cacheDir('exe-icons');
 
 // "dir\npath" -> {stamp, info}
 const known = new Map();
@@ -310,23 +310,24 @@ export function forgetRead() {
 // {icon: path to a PNG or null, name: product name or null} for a .exe,
 // or null if it isn't a readable Windows program. The PNG goes to the
 // cache unless dir says where (for icons a .desktop file will point at).
-export function exeInfo(path, dir = cacheDir()) {
+export function exeInfo(path, dir = exeIconsDir()) {
     const stamp = fileStamp(path);
     if (stamp === null)
         return null;
     const cached = known.get(`${dir}\n${path}`);
-    // Its PNG may have been cleaned up since (see mirror/steam-flatpak.js).
+    // Its PNG may have been cleaned up since (a mirror removes the icons
+    // nothing uses, mirror/base.js).
     if (cached?.stamp === stamp && (!cached.info?.icon || GLib.file_test(cached.info.icon, GLib.FileTest.EXISTS)))
         return cached.info;
 
     // The PNG and what an earlier session found are named after the
     // program and its stamp: a changed program is read again.
-    const sum = GLib.compute_checksum_for_string(GLib.ChecksumType.SHA1, `${path}\n${stamp}`, -1);
+    const sum = GLib.compute_checksum_for_string(GLib.ChecksumType.SHA1, `${path}\n${stamp}\n${SAVED_VERSION}`, -1);
     const png = GLib.build_filenamev([dir, `${sum}.png`]);
     const found = GLib.build_filenamev([dir, `${sum}.json`]);
     // Saved by an earlier session (in the cache only: a mirror's folder
     // holds only its icons): no need to open the program again.
-    const saved = dir === cacheDir() ? readJson(found) : null;
+    const saved = dir === exeIconsDir() ? readJson(found) : null;
     if (saved?.version === SAVED_VERSION && (!saved.icon || GLib.file_test(png, GLib.FileTest.EXISTS))) {
         const before = saved.program ? {icon: saved.icon ? png : null, name: saved.name} : null;
         known.set(`${dir}\n${path}`, {stamp, info: before});
@@ -346,7 +347,8 @@ export function exeInfo(path, dir = cacheDir()) {
                 const pixbuf = bestIcon(section);
                 if (pixbuf) {
                     GLib.mkdir_with_parents(dir, 0o755);
-                    pixbuf.savev(icon, 'png', [], []);
+                    // Many programs hold nothing bigger than 32 px.
+                    sharpened(pixbuf).savev(icon, 'png', [], []);
                 } else {
                     icon = null;
                 }
@@ -359,7 +361,7 @@ export function exeInfo(path, dir = cacheDir()) {
     }
     reader?.close();
     known.set(`${dir}\n${path}`, {stamp, info});
-    if (dir === cacheDir()) {
+    if (dir === exeIconsDir()) {
         try {
             GLib.mkdir_with_parents(dir, 0o755);
             GLib.file_set_contents(found, JSON.stringify({version: SAVED_VERSION, program: !!info, icon: !!info?.icon, name: info?.name ?? null}));

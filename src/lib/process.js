@@ -10,7 +10,7 @@ const decoder = new TextDecoder();
 
 // Programs that only run others: launchers name theirs (launchers.js,
 // binaries) when nothing on their command line tells (`steam steam://...`).
-// Every other runner is told by what follows it (isRunner()).
+// Every other runner is told by what follows it (programFromArgv()).
 export const GENERIC_BINARIES = new Set();
 
 const WINE_LOADER = /^wine(?:64)?(?:-preloader)?$/;

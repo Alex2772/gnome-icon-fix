@@ -43,6 +43,11 @@ const PREFS_SERVICE = 'org.gnome.Shell.Extensions';
 // Icons are looked up this big to be rounded (lib/shape.js).
 const ROUND_LOOKUP_SIZE = 256;
 
+// What _choose() picked: GNOME's own icon and name both (Icon Fix leaves
+// the window as it is), or both the .desktop entry's.
+const allGnome = look => look.iconKind === 'default' && look.nameKind === 'default';
+const allDesktop = look => look.iconKind === 'desktop' && look.nameKind === 'desktop';
+
 export default class IconFixExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
@@ -69,6 +74,9 @@ export default class IconFixExtension extends Extension {
         this._settings.connectObject(
             'changed::blacklist', () => this._readExclusions(true),
             'changed::blacklist-wm-classes', () => this._readExclusions(true), this);
+        // Icons picked by hand in the Debug tab (_chosenIcon()).
+        this._readChosen();
+        this._settings.connectObject('changed::chosen-icons', () => this._readChosen(true), this);
         this._looks = new WeakMap();
         // Entries Icon Fix found for windows: their icons are its to round
         // too (_entryIcon()).
@@ -110,7 +118,16 @@ export default class IconFixExtension extends Extension {
         // found (not one only the title matched: titles change).
         this._splitter = new WindowSplitter((win, splitter, host) => host.is_window_backed()
             ? this._backedEntry(host)
-            : this._sandboxedApp(win, splitter, host));
+            : this._sandboxedApp(win, splitter, host),
+        // An entry that got or lost moved windows: its icon may come from
+        // them (_entryIcon()), and whatever shows it has to know.
+        apps => {
+            for (const app of apps) {
+                if (!app.is_window_backed())
+                    this._cache?.delete(app);
+            }
+            this._refreshIcons(new Set(apps));
+        });
         this._refreshRunning();
 
         // The trace behind the Debug tab, while the preferences are open;
@@ -134,25 +151,24 @@ export default class IconFixExtension extends Extension {
                 Gio.BusNameWatcherFlags.NONE, null,
                 () => this._settings?.set_boolean('debug-watching', false));
         } else if (!enabled && this._tracer) {
-            this._stopTracer();
+            this._stopTracer(true);
         }
     }
 
-    _stopTracer() {
+    // clear: also remove what it wrote (the preferences closed).
+    _stopTracer(clear) {
         Gio.bus_unwatch_name(this._prefsWatch);
         this._prefsWatch = 0;
         this._tracer.destroy();
         this._tracer = null;
-        clearTrace();
+        if (clear)
+            clearTrace();
     }
 
     disable() {
         // Keep the trace: disable() also runs on screen lock.
-        if (this._tracer) {
-            Gio.bus_unwatch_name(this._prefsWatch);
-            this._tracer.destroy();
-            this._tracer = null;
-        }
+        if (this._tracer)
+            this._stopTracer(false);
         this._splitter.destroy();
         this._splitter = null;
         this._unpatch();
@@ -194,6 +210,8 @@ export default class IconFixExtension extends Extension {
         this._cache = null;
         this._looks = null;
         this._placed = null;
+        this._chosen = null;
+        this._chosenIcons = null;
         this._procs = null;
         this._sources = null;
         this._envKeys = null;
@@ -235,6 +253,39 @@ export default class IconFixExtension extends Extension {
                 this._redraw.add(id);
             this._queueReindex();
         }
+    }
+
+    // window class (lowercased) -> icon string, from the Debug tab. again:
+    // they changed, every running app is drawn anew.
+    _readChosen(again = false) {
+        this._chosen = new Map(Object.entries(this._settings.get_value('chosen-icons').deepUnpack()));
+        this._chosenIcons = new Map();
+        if (again)
+            this._refreshIcons(new Set(this._appSystem.get_running()));
+    }
+
+    // The icon picked by hand for one of the app's windows (by its class),
+    // or null. It wins over everything else, exclusions too: the user
+    // picked it for that window.
+    _chosenIcon(app) {
+        if (!this._chosen?.size)
+            return null;
+        for (const win of app.get_windows()) {
+            const icon = this._chosen.get(win.get_wm_class()?.toLowerCase() ?? '');
+            if (!icon)
+                continue;
+            if (!this._chosenIcons.has(icon)) {
+                let gicon = null;
+                try {
+                    gicon = Gio.Icon.new_for_string(icon);
+                } catch (e) {
+                    log.warn(`chosen icon ${icon}: ${e}`);
+                }
+                this._chosenIcons.set(icon, gicon);
+            }
+            return this._chosenIcons.get(icon);
+        }
+        return null;
     }
 
     _isBlacklisted(appOrId) {
@@ -303,6 +354,9 @@ export default class IconFixExtension extends Extension {
         // A matched entry goes through these patched methods too: its own
         // icon may need replacing (see _entryIcon()).
         this._injections.overrideMethod(proto, 'create_icon_texture', original => function (size) {
+            const chosen = ext._chosenIcon(this);
+            if (chosen)
+                return new St.Icon({gicon: chosen, icon_size: size, style_class: 'icon-dropshadow'});
             const found = ext._resolve(this);
             if (found?.app)
                 return found.app.create_icon_texture(size);
@@ -320,6 +374,9 @@ export default class IconFixExtension extends Extension {
             // GNOME's own, for "default" (lib/look.js)
             ext._gnomeIcon = app => original.call(app);
             return function () {
+                const chosen = ext._chosenIcon(this);
+                if (chosen)
+                    return chosen;
                 const found = ext._resolve(this);
                 if (found?.app)
                     return found.app.get_icon();
@@ -336,8 +393,6 @@ export default class IconFixExtension extends Extension {
             };
         });
 
-        // The window's own title, until (and unless) titles are patched.
-        this._rawTitle = win => win.get_title();
         this._settings.connectObject('changed::rename-titles', () => this._syncTitles(true), this);
         this._syncTitles(false);
     }
@@ -365,7 +420,7 @@ export default class IconFixExtension extends Extension {
         const winProto = Meta.Window.prototype;
         this._titleInjections = new InjectionManager();
         this._titleInjections.overrideMethod(winProto, 'get_title', original => {
-            ext._rawTitle = win => original.call(win);
+            ext._ownGetTitle = original;
             return function () {
                 return ext._shownTitle(this, original.call(this));
             };
@@ -438,8 +493,12 @@ export default class IconFixExtension extends Extension {
         for (const [proto, own] of this._titleProperties ?? [])
             Object.defineProperty(proto, 'title', own);
         this._titleProperties = null;
-        // Icon Fix reads the real title through the original again.
-        this._rawTitle = win => win.get_title();
+        this._ownGetTitle = null;
+    }
+
+    // A window's own title, also while titles are patched.
+    _rawTitle(win) {
+        return this._ownGetTitle ? this._ownGetTitle.call(win) : win.get_title();
     }
 
     _unpatch() {
@@ -454,23 +513,34 @@ export default class IconFixExtension extends Extension {
     _resolve(app) {
         if (!this._index || !app || this._isBlacklisted(app))
             return null;
-        if (!app.is_window_backed()) {
-            if (Shell.App.prototype.get_windows.call(app).some(w => this._isExcludedWindow(w)))
-                return null;
-            return this._movedLook(app) ?? this._entryIcon(app);
-        }
+        if (app.is_window_backed())
+            return this._resolveBacked(app);
+        if (Shell.App.prototype.get_windows.call(app).some(w => this._isExcludedWindow(w)))
+            return null;
+        return this._movedLook(app) ?? this._entryIcon(app);
+    }
 
+    // An app GNOME made up for a window it couldn't place: what it shows
+    // instead, cached in _cache as {key, title, primary, fallbacks,
+    // launcher, result, moveTo} (moveTo: the entry the window goes to,
+    // split.js).
+    _resolveBacked(app) {
         const cached = this._cache.get(app);
+        // Keeps what was found, and has whatever shows the app draw it
+        // anew when that changed.
+        const store = record => {
+            this._cache.set(app, record);
+            if (cached && cached.result?.tag !== record.result?.tag)
+                this._queueNotify(app);
+            return record.result;
+        };
+
         // Its own window, also once moved to the game's entry (split.js).
         const win = Shell.App.prototype.get_windows.call(app)[0];
         if (!win)
             return cached?.result ?? null;
-        if (this._isExcludedWindow(win)) {
-            this._cache.set(app, {result: null, moveTo: null});
-            if (cached?.result)
-                this._queueNotify(app);
-            return null;
-        }
+        if (this._isExcludedWindow(win))
+            return store({result: null, moveTo: null});
 
         const pid = win.get_pid();
         const key = `${win.get_wm_class()}\n${pid}`;
@@ -484,40 +554,33 @@ export default class IconFixExtension extends Extension {
         let found = cached?.key === key ? cached : null;
         if (!found) {
             const {primary, fallbacks, launcher} = this._match(win, false, this._allFallbacks);
-            found = {key, primary: this._realize(primary), fallbacks, launcher};
+            found = {primary: this._realize(primary), fallbacks, launcher};
             log.debug(`window "${title}" (${win.get_wm_class()}, pid ${pid}): ` +
                 `${found.primary ? `entry ${found.primary.tag}` : `fallbacks ${JSON.stringify(fallbacks)}`}`);
         }
+        const record = {key, title, primary: found.primary, fallbacks: found.fallbacks, launcher: found.launcher};
 
-        // Its entry (by the sources, else by the title) when its icon and
-        // name are both to come from .desktop; else what the order says.
+        // Its entry (by the sources, else by the title); _realize() gives
+        // {app, tag}.
         const entry = found.primary ?? this._realize(matchTitle(this._index, title, found.launcher));
-        // _realize() gives {app, tag}: the entry's id is its app's.
-        if (this._isBlacklisted(entry?.app)) {
-            this._cache.set(app, {
-                key, primary: found.primary, fallbacks: found.fallbacks,
-                launcher: found.launcher, title, result: null, moveTo: null,
-            });
-            if (cached?.result)
-                this._queueNotify(app);
-            return null;
-        }
+        if (this._isBlacklisted(entry?.app))
+            return store({...record, result: null, moveTo: null});
         this._place(entry?.app);
+
+        // The entry itself when its icon and name are both to come from
+        // .desktop, nothing with GNOME's own both first; else what the
+        // order says.
         const look = this._choose(entry?.app ?? null, found.fallbacks, app, title);
         let result = look;
-        if (look.iconKind === 'default' && look.nameKind === 'default')
+        if (allGnome(look))
             result = null;
-        else if (entry && look.iconKind === 'desktop' && look.nameKind === 'desktop' && !look.titled)
+        else if (entry && allDesktop(look) && !look.titled)
             result = entry;
-        // The window goes to its entry (split.js), which shows the same;
-        // with GNOME's own icon and name both first, it stays as GNOME has it.
+        // The window goes to its entry (split.js), which shows the same.
         const moveTo = result && found.primary ? found.primary.app : null;
         if (moveTo)
             this._setLook(moveTo, result === entry ? null : look.whole);
-        this._cache.set(app, {key, primary: found.primary, fallbacks: found.fallbacks, launcher: found.launcher, title, result, moveTo});
-        if (cached && cached.result?.tag !== result?.tag)
-            this._queueNotify(app);
-        return result;
+        return store({...record, result, moveTo});
     }
 
     // A desktop entry whose icon can't be shown gets a real one instead of a
@@ -604,11 +667,11 @@ export default class IconFixExtension extends Extension {
         return !!icon;
     }
 
-    // Asks the sources (those which) for the icon of what an entry launches.
     // The icon a running app's X11 window gives itself (lib/x11.js), or
-    // null.
+    // null; also a window moved to it (split.js), which only the app's own
+    // get_windows() has.
     _appWindowIcon(app) {
-        return Shell.App.prototype.get_windows.call(app).map(win => this._windowIcon(win)).find(Boolean) ?? null;
+        return app.get_windows().map(win => this._windowIcon(win)).find(Boolean) ?? null;
     }
 
     // A bigger copy of a window's small icon among its program's own files
@@ -641,6 +704,8 @@ export default class IconFixExtension extends Extension {
             this._queueNotify(app);
     }
 
+    // Asks the sources that which() accepts for the icon of what an entry
+    // launches (their entryIcon()): the first file that exists, or null.
     _programIcon(info, which) {
         // Gio.DesktopAppInfo moved to GioUnix in newer GLib; duck-type it.
         const exec = typeof info.get_string === 'function' ? info.get_string('Exec') : null;
@@ -681,10 +746,13 @@ export default class IconFixExtension extends Extension {
             gicon = new Gio.FileIcon({file: Gio.File.new_for_path(found.icon)});
             tag = found.icon;
         }
-        if (!gicon && !found.name)
+        if (!gicon && !found.name && !found.fileName)
             return null;
         gicon = this._shownIcon(gicon);
-        return {gicon, name: found.name ?? null, tag: `${tag}\n${found.name}\n${gicon?.to_string()}`};
+        // fileName: a program's file name, its name when nothing else names
+        // it (sources/exe.js, _choose()).
+        return {gicon, name: found.name ?? null, fileName: found.fileName ?? null,
+            tag: `${tag}\n${found.name}\n${gicon?.to_string()}`};
     }
 
     // What a window is shown with, in the user's order (lib/look.js):
@@ -771,8 +839,7 @@ export default class IconFixExtension extends Extension {
         // a sandboxed window without an entry unless a launcher started it
         // and it has an icon and a name (it gets an entry of its own only
         // then).
-        const gnomes = look.iconKind === 'default' && look.nameKind === 'default';
-        const shown = !gnomes && !(inSandbox && !headId &&
+        const shown = !allGnome(look) && !(inSandbox && !headId &&
             (!launcher || look.iconKind === 'default' || look.nameKind === 'default'));
         const head = headId ? [{source: primary?.by ?? 'window title', kind: 'entry', id: headId,
             name: entryApp ? this._gnomeName(entryApp) : null,
@@ -844,10 +911,10 @@ export default class IconFixExtension extends Extension {
         this._place(entryApp);
         const look = this._choose(entryApp, fallbacks, host);
         // GNOME's own icon and name both first: as GNOME has it.
-        if (look.iconKind === 'default' && look.nameKind === 'default')
+        if (allGnome(look))
             return null;
         if (entryApp) {
-            this._setLook(entryApp, look.iconKind === 'desktop' && look.nameKind === 'desktop' ? null : look.whole);
+            this._setLook(entryApp, allDesktop(look) ? null : look.whole);
             return entryApp;
         }
 
@@ -912,6 +979,14 @@ export default class IconFixExtension extends Extension {
             app.notify('icon');
 
         this._notifyTitles(apps);
+        // The Debug tab shows what is shown now, not what was when the
+        // window came (its own icon comes later, a bigger copy later still).
+        if (this._tracer) {
+            for (const app of apps) {
+                for (const win of new Set([...app.get_windows(), ...Shell.App.prototype.get_windows.call(app)]))
+                    this._tracer.retrace(win);
+            }
+        }
         const walk = actor => {
             if (apps.has(actor.app)) {
                 if (typeof actor.icon?.update === 'function')
@@ -948,5 +1023,3 @@ export default class IconFixExtension extends Extension {
         });
     }
 }
-
-// For the debug log: what a window was matched to.

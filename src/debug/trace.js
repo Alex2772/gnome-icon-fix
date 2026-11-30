@@ -55,8 +55,7 @@ const SHELL_PID = Gio.Credentials.new().get_unix_pid();
 
 // Removes the trace: it only exists while the preferences show it.
 export function clearTrace() {
-    // .old: left by older builds.
-    for (const path of [LOG, `${LOG}.old`, DUMP]) {
+    for (const path of [LOG, DUMP]) {
         try {
             Gio.File.new_for_path(path).delete(null);
         } catch {}
@@ -94,23 +93,31 @@ function windowBackedId(win) {
     return `window:${win.get_stable_sequence()}`;
 }
 
+// What St.Icon will actually draw for an icon: {drawn, missing}; missing:
+// it draws the fallback instead.
+function drawnAs(gicon, theme) {
+    if (gicon instanceof Gio.ThemedIcon) {
+        const found = gicon.get_names().find(n => theme.has_icon(n));
+        return found ? {drawn: `theme icon ${found}`, missing: false}
+            : {drawn: `${FALLBACK_ICON} (no theme has ${gicon.get_names().join(', ')})`, missing: true};
+    }
+    if (gicon instanceof Gio.FileIcon) {
+        return gicon.get_file().query_exists(null) ? {drawn: `file ${gicon.get_file().get_path()}`, missing: false}
+            : {drawn: `${FALLBACK_ICON} (file missing)`, missing: true};
+    }
+    return {drawn: gicon ? gicon.to_string() : FALLBACK_ICON, missing: !gicon};
+}
+
 // Where shell-app.c takes an app's name and icon from, and what St.Icon
-// will actually draw for that icon.
+// will actually draw for that icon, GNOME's and the one shown after Icon
+// Fix.
 function appFacts(app, theme) {
     if (!app)
         return null;
     const info = app.get_app_info();
     const gicon = RAW.getIcon.call(app);
-    let drawn;
-    if (gicon instanceof Gio.ThemedIcon) {
-        const found = gicon.get_names().find(n => theme.has_icon(n));
-        drawn = found ? `theme icon ${found}` : `${FALLBACK_ICON} (no theme has ${gicon.get_names().join(', ')})`;
-    } else if (gicon instanceof Gio.FileIcon) {
-        drawn = gicon.get_file().query_exists(null)
-            ? `file ${gicon.get_file().get_path()}` : `${FALLBACK_ICON} (file missing)`;
-    } else {
-        drawn = gicon ? gicon.to_string() : FALLBACK_ICON;
-    }
+    const shownIcon = app.get_icon();
+    const shown = drawnAs(shownIcon, theme);
     const firstWindow = RAW.getWindows.call(app)[0];
     return {
         id: app.get_id(),
@@ -122,11 +129,13 @@ function appFacts(app, theme) {
         iconKey: info?.get_string?.('Icon') ?? null,
         icon: gicon?.to_string() ?? null,
         iconFrom: info ? 'Icon= of the .desktop file' : `${FALLBACK_ICON} (window-backed app)`,
-        drawn,
+        drawn: drawnAs(gicon, theme).drawn,
         startupWMClass: info?.get_startup_wm_class?.() ?? null,
         // What the Shell UI gets now, after Icon Fix.
         shownName: app.get_name(),
-        shownIcon: app.get_icon()?.to_string() ?? null,
+        shownIcon: shownIcon?.to_string() ?? null,
+        shownDrawn: shown.drawn,
+        shownMissing: shown.missing,
         state: app.state,
     };
 }
@@ -309,6 +318,10 @@ export class Tracer {
         this._stacks = new Map();
         this._idles = new Set();
         this._windows = new Set();
+        // window -> what was last written of it, to skip the same again;
+        // windows to trace again once idle (retrace()).
+        this._written = new Map();
+        this._retrace = new Set();
         // Windows traced while they had no title yet.
         this._untitled = new Set();
         write({kind: 'enabled', shellPid: SHELL_PID, shell: Config.PACKAGE_VERSION,
@@ -373,6 +386,8 @@ export class Tracer {
             win.disconnectObject(this);
         this._windows = null;
         this._untitled = null;
+        this._written = null;
+        this._retrace = null;
         this._appSys.disconnectObject(this);
         this._tracker.disconnectObject(this);
         write({kind: 'disabled', callers: this._callerSummary()});
@@ -380,6 +395,19 @@ export class Tracer {
         this._tracker = null;
         this._appSys = null;
         this._theme = null;
+    }
+
+    // Icon Fix changed what a window shows: traced again once idle, if
+    // anything about it differs.
+    retrace(win) {
+        if (this._retrace.has(win))
+            return;
+        this._retrace.add(win);
+        this._later(() => {
+            this._retrace?.delete(win);
+            if (this._windows?.has(win) && shown(win))
+                this._traceWindow('icon-changed', win);
+        });
     }
 
     _later(fn) {
@@ -410,6 +438,7 @@ export class Tracer {
                 win.disconnectObject(this);
                 this._windows.delete(win);
                 this._untitled.delete(win);
+                this._written.delete(win);
                 this._later(() => this._writeOpen());
             }, this);
     }
@@ -461,7 +490,7 @@ export class Tracer {
         // gets after Icon Fix moved it (split.js).
         const tracked = RAW.getWindowApp.call(this._tracker, win);
         const shown = this._tracker.get_window_app(win);
-        write({
+        const record = {
             kind: 'window', event,
             window: windowFacts(win),
             gnome: {...replay, tracked: tracked?.get_id() ?? null},
@@ -474,7 +503,13 @@ export class Tracer {
             moved: tracked !== shown,
             iconFix: iconFixStep(tracked, shown),
             candidates: this._candidates(win, shown, tracked !== shown),
-        });
+        };
+        // Only what changed since the window was last written, for retrace().
+        const same = JSON.stringify({...record, event: null, window: {...record.window, title: null}});
+        if (event === 'icon-changed' && this._written.get(win) === same)
+            return;
+        this._written.set(win, same);
+        write(record);
     }
 
     _dump() {

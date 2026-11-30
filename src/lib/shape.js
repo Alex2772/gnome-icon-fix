@@ -15,6 +15,9 @@ import {cacheDir, exists, fileStamp} from './util.js';
 
 export const DEFAULT_RADIUS = 16;
 
+// Icons smaller than this are kept drawn bigger (sharpened()).
+const SHARP_SIZE = 128;
+
 // Icons are worked on at least this big: rounding a 32px icon at 32px
 // leaves jagged corners once GNOME scales it up for the dock.
 const MIN_SIZE = 128;
@@ -25,6 +28,23 @@ const VISIBLE = 16;
 
 // path + stamp + radius -> rounded path or the same path
 const known = new Map();
+
+// How many times a small icon (width × height) is drawn bigger to be kept:
+// enough for its bigger side to reach SHARP_SIZE, 1 when it does already.
+export function sharpTimes(width, height) {
+    return Math.max(1, Math.ceil(SHARP_SIZE / Math.max(width, height)));
+}
+
+// A small icon drawn bigger a whole number of times, each pixel a square of
+// them (Wine's and older programs' are 32 px, some .exe files hold nothing
+// bigger): GNOME then scales it down to the dock's size, sharp, where it
+// would blur 32 px stretched up. A big enough one as it is.
+export function sharpened(pixbuf) {
+    const times = sharpTimes(pixbuf.get_width(), pixbuf.get_height());
+    return times > 1
+        ? pixbuf.scale_simple(pixbuf.get_width() * times, pixbuf.get_height() * times, GdkPixbuf.InterpType.NEAREST)
+        : pixbuf;
+}
 
 // The box (x0, y0, x1, y1, inclusive) of the visible pixels, or null.
 function visibleBox(pixels, width, height, stride, channels) {

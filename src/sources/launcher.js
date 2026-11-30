@@ -281,6 +281,11 @@ export class LauncherSource {
                 .flatMap(p => p.endsWith('/pfx') ? [p, p.slice(0, -4)] : [p]).map(pathKey))]);
     }
 
+    // Its games, those of the window's flavor first, read once per window.
+    _recordsFor(ctx) {
+        return this.remember(ctx, 'records', () => this.records(flavorOf(ctx)));
+    }
+
     // What it worked out about a window, kept on the window's context.
     remember(ctx, key, find) {
         const slot = `${this.name}:${key}`;
@@ -294,7 +299,7 @@ export class LauncherSource {
     // guess: not when another launcher started it). null if none.
     game(ctx) {
         return this.remember(ctx, 'game', () => {
-            const records = this.records(flavorOf(ctx));
+            const records = this._recordsFor(ctx);
             const signals = this.signals(ctx);
             for (const signal of signals) {
                 const named = records.filter(r => r.fields[signal[0]]?.includes(signal[1]));
@@ -354,7 +359,7 @@ export class LauncherSource {
             return !!value && (!l.re || l.re.test(value)) && !(l.unless && ctx.env[l.unless]);
         });
         const prefixes = this.prefixes(ctx);
-        return byEnv || (prefixes.length > 0 && this.records().some(r => r.prefix && prefixes.includes(r.prefix)));
+        return byEnv || (prefixes.length > 0 && this._recordsFor(ctx).some(r => r.prefix && prefixes.includes(r.prefix)));
     }
 
     // Its shortcut for the window's game: every field of it known about the

@@ -124,6 +124,8 @@ The same goes for shortcuts with an empty `Icon=` or one that points nowhere: Ic
 
 The **Debug** tab of the preferences shows, for every open window, how GNOME picked its app, name and icon step by step, what Icon Fix changed, and who in the Shell asks for icons. It's recorded only while the preferences are open.
 
+Under each window it lists every icon and name Icon Fix considered, and GNOME's own; ★ marks the ones shown right now, and a window whose icon can't be drawn (a name no theme has) is marked **no icon**. The list follows the window as its icon changes (an X11 program's own icon comes after its window, a bigger copy of it later still). **Use this icon** shows that icon for every window of the same `WM_CLASS` from then on, whatever Icon Fix would pick; **Reset** gives the choice back.
+
 Icon Fix writes errors to the system journal. Turn on **Debug logging** in the Debug tab of its preferences to also see how each window was matched, which icons were replaced and what the shortcut options wrote:
 
 ```bash
@@ -161,6 +163,7 @@ src/
 ├── exclusions.js       # the Exclusions tab of the preferences
 ├── lib/                # no Shell imports: runs and tests with plain gjs
 │   ├── appindex.js     # lookup tables over the installed .desktop entries
+│   ├── appinfo.js      # Gio.DesktopAppInfo, wherever GLib keeps it
 │   ├── bundle.js       # AppImages and Snaps: the entry and icons they carry
 │   ├── matcher.js      # matching order: sources, class, program, folder, title
 │   ├── process.js      # /proc reading, argv parsing, Wine path translation

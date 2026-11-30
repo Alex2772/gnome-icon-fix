@@ -25,12 +25,13 @@ const HAS_WORKING_DIR = 0x10;
 const HAS_ARGUMENTS = 0x20;
 const HAS_ICON_LOCATION = 0x40;
 const IS_UNICODE = 0x80;
-// The strings that may follow, in their order (only some are of use here)
+// The strings that may follow, in their order; key: where parseLnk() puts
+// the ones of use here, the others are only stepped over.
 const STRINGS = [
     {flag: HAS_NAME, key: null},
     {flag: HAS_RELATIVE_PATH, key: 'relativePath'},
-    {flag: HAS_WORKING_DIR, key: 'workingDir'},
-    {flag: HAS_ARGUMENTS, key: 'arguments'},
+    {flag: HAS_WORKING_DIR, key: null},
+    {flag: HAS_ARGUMENTS, key: null},
     {flag: HAS_ICON_LOCATION, key: 'iconLocation'},
 ];
 // LinkInfo flags: the target is on a local volume
@@ -51,17 +52,16 @@ function cString(view, offset, wide) {
     return (wide ? utf16 : ansi).decode(new Uint8Array(view.buffer, view.byteOffset + offset, end - offset));
 }
 
-// {target, relativePath, workingDir, arguments, iconLocation, iconIndex}:
-// Windows paths as the shortcut gives them (null where it gives none), or
-// null if the bytes aren't a shortcut.
+// {target, relativePath, iconLocation}: Windows paths as the shortcut
+// gives them (null where it gives none), or null if the bytes aren't a
+// shortcut.
 export function parseLnk(bytes) {
     try {
         const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
         if (view.getUint32(0, true) !== HEADER_SIZE || CLSID.some((b, i) => view.getUint8(4 + i) !== b))
             return null;
         const flags = view.getUint32(0x14, true);
-        const out = {target: null, relativePath: null, workingDir: null, arguments: null,
-            iconLocation: null, iconIndex: view.getInt32(0x38, true)};
+        const out = {target: null, relativePath: null, iconLocation: null};
         let offset = HEADER_SIZE;
         if (flags & HAS_ID_LIST)
             offset += 2 + view.getUint16(offset, true);

@@ -1,6 +1,7 @@
 import GLib from 'gi://GLib';
 
 import {GAME_DIR, HOME, eq, ok, short, test} from './harness.js';
+import {DesktopAppInfo} from '../src/lib/appinfo.js';
 import * as util from '../src/lib/util.js';
 
 test('util: normalize, basename, stripExt, exeStem', () => {
@@ -142,4 +143,8 @@ test('util: icons copied under a name made from their picture', () => {
     eq(util.copyByContent(`${HOME}/nope.png`, 'test-copies'), null);
     GLib.file_set_contents(`${HOME}/noext`, '<svg xmlns="http://www.w3.org/2000/svg"/>');
     ok(util.copyByContent(`${HOME}/noext`, 'test-copies').endsWith('.svg'), 'no extension: an SVG by its content');
+});
+
+test('appinfo: DesktopAppInfo wherever GLib keeps it', () => {
+    ok(typeof DesktopAppInfo.new === 'function');
 });

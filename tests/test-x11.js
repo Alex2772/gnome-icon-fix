@@ -194,10 +194,10 @@ test('x11: the biggest icon, as a picture', () => {
     ok(path.startsWith(`${HOME}/.cache/icon-fix/window-icons/`) && path.endsWith('.png'), path);
     eq(x11.saveIcon(icon), path, 'the same picture, the same file');
     const pixbuf = GdkPixbuf.Pixbuf.new_from_file(path);
-    eq([pixbuf.get_width(), pixbuf.get_height(), pixbuf.get_has_alpha()], [256, 128, true], 'scaled up, whole times');
+    eq([pixbuf.get_width(), pixbuf.get_height(), pixbuf.get_has_alpha()], [128, 64, true], 'scaled up, whole times, its bigger side to 128');
     const px = pixbuf.get_pixels();
     eq([...px.slice(0, 4)], [255, 0, 0, 255], 'each pixel a square');
-    eq([...px.slice(127 * 4, 129 * 4)], [255, 0, 0, 255, 0, 255, 0, 128]);
+    eq([...px.slice(63 * 4, 65 * 4)], [255, 0, 0, 255, 0, 255, 0, 128]);
     const big = x11.saveIcon({width: 128, height: 200, pixels: new Uint32Array(128 * 200).fill(0xff102030)});
     eq(GdkPixbuf.Pixbuf.get_file_info(big).slice(1), [128, 200], 'big enough as it is');
 });

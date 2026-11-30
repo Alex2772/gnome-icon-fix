@@ -1,8 +1,9 @@
 // GNOME matches every window from a Flatpak sandbox to that sandbox's app,
 // whatever StartupWMClass says. For launchers from Flathub that means every
 // game shows up as "Steam" (or Heroic, Lutris, Bottles, or any other
-// Flatpak that runs programs) in the dock and Alt+Tab. And a game it can't match at all gets an app made up for its
-// window, apart from the game's entry pinned in the dock. The window
+// Flatpak that runs programs) in the dock and Alt+Tab. And a game it can't
+// match at all gets an app made up for its window, apart from the game's
+// entry pinned in the dock. The window
 // tracker is C code we can't change, so, like Dash to Dock does for its
 // file manager locations, we move such windows over in the JS layer
 // everything reads from: get_running(), get_window_app() and the
@@ -15,14 +16,8 @@ import Shell from 'gi://Shell';
 
 import {InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 
+import {DesktopAppInfo} from './lib/appinfo.js';
 import * as log from './lib/log.js';
-
-// Gio.DesktopAppInfo moved to GioUnix in newer GLib.
-let DesktopAppInfo;
-try {
-    DesktopAppInfo = (await import('gi://GioUnix')).default.DesktopAppInfo;
-} catch {}
-DesktopAppInfo ??= Gio.DesktopAppInfo;
 
 // The app info of a game with no .desktop file. Shell's C code reads the
 // id, name and icon through these vfuncs (a JS-side get_id override isn't
@@ -126,13 +121,17 @@ const APP_METHODS = [
 export class WindowSplitter {
     // findApp(win, splitter, host): the Shell.App a window GNOME gave to
     // host (its launcher, or an app made up for it) really belongs to, or
-    // null to leave it there.
-    constructor(findApp) {
+    // null to leave it there. changed(apps): the apps that got or lost
+    // windows, once they have.
+    constructor(findApp, changed = () => {}) {
         this._findApp = findApp;
+        this._changed = changed;
         this._appSystem = Shell.AppSystem.get_default();
         this._tracker = Shell.WindowTracker.get_default();
         // window -> {app, host}
         this._moved = new Map();
+        // Every window it listens to, to let go of in destroy().
+        this._watched = new Set();
         // name and icon -> in-memory app, see virtualApp()
         this._virtual = new Map();
         // Apps we put overrides on -> their own windows (null for hosts:
@@ -184,8 +183,9 @@ export class WindowSplitter {
             GLib.source_remove(this._recheckId);
         global.display.disconnectObject(this);
         this._tracker.disconnectObject(this);
-        for (const win of this._moved.keys())
+        for (const win of this._watched)
             win.disconnectObject(this);
+        this._watched.clear();
         this._injections.clear();
 
         const apps = [...this._patched.keys()];
@@ -238,11 +238,16 @@ export class WindowSplitter {
     }
 
     _watch(win) {
-        if (win.is_override_redirect())
+        if (win.is_override_redirect() || this._watched.has(win))
             return;
+        this._watched.add(win);
         win.connectObject(
             'notify::wm-class', () => this._check(win),
-            'unmanaged', () => this._release(win), this);
+            'unmanaged', () => {
+                win.disconnectObject(this);
+                this._watched.delete(win);
+                this._release(win);
+            }, this);
         this._check(win);
     }
 
@@ -364,7 +369,8 @@ export class WindowSplitter {
         this._refreshId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
             this._refreshId = 0;
             const inUse = new Set([...this._moved.values()].flatMap(m => [m.app, m.host]));
-            for (const app of [...this._patched.keys()]) {
+            const apps = [...this._patched.keys()];
+            for (const app of apps) {
                 // Done with it: drop the overrides once it is back to normal.
                 if (!inUse.has(app)) {
                     unpatchApp(app);
@@ -372,6 +378,7 @@ export class WindowSplitter {
                 }
                 this._notify(app);
             }
+            this._changed(apps);
             return GLib.SOURCE_REMOVE;
         });
     }

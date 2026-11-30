@@ -11,12 +11,7 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 import Pango from 'gi://Pango';
 
-// Gio.DesktopAppInfo moved to GioUnix in newer GLib.
-let DesktopAppInfo;
-try {
-    DesktopAppInfo = (await import('gi://GioUnix')).default.DesktopAppInfo;
-} catch {}
-DesktopAppInfo ??= Gio.DesktopAppInfo;
+import {DesktopAppInfo} from '../lib/appinfo.js';
 
 // The same paths as debug/trace.js (which can't be imported here: it needs
 // GNOME Shell).
@@ -77,15 +72,14 @@ class LogReader {
     }
 }
 
-// The windows open now, as the trace last saw them (the trace runs while
-// the preferences are open): their latest records, by title.
-export function openWindows() {
-    const reader = new LogReader();
-    reader.update();
+// The latest record of each window the trace saw: {open, closed}, open
+// ones by title, closed ones latest first. Open: the windows the Shell last
+// listed as open (older traces: those without a window-closed).
+function windowRecords(records) {
     const latest = new Map();
     const closed = new Set();
     let openNow = null;
-    for (const r of reader.records) {
+    for (const r of records) {
         if (r.kind === 'window')
             latest.set(r.window.id, r);
         else if (r.kind === 'window-closed')
@@ -93,9 +87,20 @@ export function openWindows() {
         else if (r.kind === 'open-windows')
             openNow = new Set(r.windows);
     }
-    return [...latest.values()]
-        .filter(r => openNow ? openNow.has(r.window.id) : !closed.has(r.window.id))
-        .sort((a, b) => (a.window.title ?? '').localeCompare(b.window.title ?? ''));
+    const isOpen = r => openNow ? openNow.has(r.window.id) : !closed.has(r.window.id);
+    const all = [...latest.values()];
+    return {
+        open: all.filter(isOpen).sort((a, b) => (a.window.title ?? '').localeCompare(b.window.title ?? '')),
+        closed: all.filter(r => !isOpen(r)).reverse(),
+    };
+}
+
+// The windows open now, as the trace last saw them (the trace runs while
+// the preferences are open): their latest records, by title.
+export function openWindows() {
+    const reader = new LogReader();
+    reader.update();
+    return windowRecords(reader.records).open;
 }
 
 function time(t) {
@@ -216,16 +221,18 @@ function stepRow(step, decided) {
 }
 
 // One name or icon Icon Fix considered (debug/trace.js, extension.js
-// _explain()): ★ what the shown name or icon comes from, ⊘ passed over (a
-// better source came first), ✗ its icon file is gone.
-function candidateRow(c) {
-    const used = c.usesIcon || c.usesName;
-    const uses = [c.usesName && 'name', c.usesIcon && 'icon'].filter(Boolean).join(' and ');
+// _explain()), or GNOME's own: ★ what the shown name or icon is (by what
+// the Shell shows now, not by what Icon Fix meant to), ✗ its icon can't be
+// drawn. pick: makes its icon the window's chosen one, or null when it has
+// none to choose; chosen: it is the chosen one.
+function candidateRow(c, {usesIcon, usesName, pick, chosen}) {
+    const used = usesIcon || usesName;
+    const uses = [usesName && 'name', usesIcon && 'icon'].filter(Boolean).join(' and ');
     const what = [c.name && `"${c.name}"`, c.icon].filter(Boolean).join(' · ') || 'nothing';
     const row = new Adw.ActionRow({
         title: GLib.markup_escape_text(`  ↳ ${c.source}${c.kind === 'entry' ? ` → ${c.id}` : ''}`, -1),
         subtitle: GLib.markup_escape_text(`${what} · ${c.missing ? 'its icon can\'t be shown'
-            : used ? `shown: its ${uses}` : 'not used: a source before it gave one'}`, -1),
+            : chosen ? 'its icon: chosen by you' : used ? `shown: its ${uses}` : 'not shown'}`, -1),
         subtitle_lines: 3,
     });
     let gicon = null;
@@ -233,18 +240,42 @@ function candidateRow(c) {
         gicon = c.icon && !c.missing ? Gio.Icon.new_for_string(c.icon) : null;
     } catch {}
     row.add_prefix(new Gtk.Image({gicon: gicon ?? Gio.ThemedIcon.new('image-missing-symbolic'), pixel_size: 28,
-        valign: Gtk.Align.CENTER, opacity: used ? 1 : 0.45, tooltip_text: c.icon ?? 'no icon'}));
+        valign: Gtk.Align.CENTER, opacity: used || chosen ? 1 : 0.45, tooltip_text: c.icon ?? 'no icon'}));
     row.add_prefix(c.missing ? icon('window-close-symbolic', ['error'], 'Icon file missing')
-        : used ? icon('starred-symbolic', ['accent'], 'Icon Fix takes it from here')
-            : icon('action-unavailable-symbolic', ['dim-label'], 'Not used'));
+        : used || chosen ? icon('starred-symbolic', ['accent'], 'Shown now')
+            : icon('action-unavailable-symbolic', ['dim-label'], 'Not shown'));
+    if (gicon && pick && !chosen && !usesIcon) {
+        const button = new Gtk.Button({label: 'Use this icon', valign: Gtk.Align.CENTER, css_classes: ['flat'],
+            tooltip_text: 'Show this icon for windows of this WM_CLASS from now on'});
+        button.connect('clicked', pick);
+        row.add_suffix(button);
+    }
     return row;
 }
 
-function windowRow(record, closed) {
+// Icons picked by hand (the chosen-icons setting): window class
+// (lowercased) -> icon string.
+function readChosen(settings) {
+    return settings.get_value('chosen-icons').deepUnpack();
+}
+
+// Picks icon for windows of class wmClass, or forgets the pick (null).
+function setChosen(settings, wmClass, icon) {
+    const chosen = readChosen(settings);
+    if (icon)
+        chosen[wmClass.toLowerCase()] = icon;
+    else
+        delete chosen[wmClass.toLowerCase()];
+    settings.set_value('chosen-icons', new GLib.Variant('a{ss}', chosen));
+}
+
+function windowRow(record, closed, settings) {
     const {window: win, gnome, app, gnomeApp} = record;
     const name = app?.shownName ?? app?.name ?? gnome.decided;
     const fixed = record.moved || (app && (app.shownName !== app.name || app.shownIcon !== app.icon));
     const gnomeName = gnomeApp?.name ?? app?.name ?? gnome.decided;
+    const wmClass = win.wmClass ?? null;
+    const chosen = wmClass ? readChosen(settings)[wmClass.toLowerCase()] ?? null : null;
     const row = new Adw.ExpanderRow({
         title: GLib.markup_escape_text(win.title || win.wmClass || `window ${win.id}`, -1),
         subtitle: GLib.markup_escape_text(`window #${win.stableSequence ?? win.id} (${win.wmClass}) → ${name}` +
@@ -252,8 +283,14 @@ function windowRow(record, closed) {
             `${closed ? ' · closed' : ''}`, -1),
     });
     row.add_prefix(appIcon(app));
-    if (fixed)
+    if (chosen)
+        row.add_suffix(new Gtk.Label({label: 'chosen', css_classes: ['accent'], tooltip_text: 'You picked its icon'}));
+    else if (fixed)
         row.add_suffix(new Gtk.Label({label: 'Icon Fix', css_classes: ['accent'], tooltip_text: 'Icon Fix changed the app, name or icon GNOME gave'}));
+    if (app?.shownMissing) {
+        row.add_suffix(new Gtk.Label({label: 'no icon', css_classes: ['error'], tooltip_text:
+            `Its icon ${app.shownIcon} can't be drawn: ${app.shownDrawn}`}));
+    }
     if (record.agrees === false)
         row.add_suffix(new Gtk.Label({label: 'cached', css_classes: ['warning'], tooltip_text:
             'GNOME kept an older answer for this window than its steps give today'}));
@@ -271,8 +308,36 @@ function windowRow(record, closed) {
         row.add_row(stepRow(step, gnomeWins && step.result && step.result === gnome.decided));
     if (record.iconFix)
         row.add_row(stepRow(record.iconFix, true));
-    for (const c of record.candidates ?? [])
-        row.add_row(candidateRow(c));
+
+    // The icon picked by hand, which wins over everything below.
+    if (chosen) {
+        const chosenRow = new Adw.ActionRow({title: GLib.markup_escape_text(`Chosen by you: ${chosen}`, -1),
+            subtitle: 'Shown for every window of this WM_CLASS instead of what Icon Fix finds'});
+        const reset = new Gtk.Button({label: 'Reset', valign: Gtk.Align.CENTER, css_classes: ['flat'],
+            tooltip_text: 'Let Icon Fix pick its icon again'});
+        reset.connect('clicked', () => setChosen(settings, wmClass, null));
+        chosenRow.add_suffix(reset);
+        row.add_row(chosenRow);
+    }
+    // What Icon Fix considered, then GNOME's own icon: each can be chosen.
+    // ★ follows what is shown now (app.shownIcon, app.shownName).
+    const gnomeOwn = {source: 'GNOME\'s own', kind: 'gnome', name: gnomeName,
+        icon: (gnomeApp ?? app)?.icon ?? null, missing: false};
+    // Only the first one with the shown icon or name gets the ★.
+    let iconFound = !!chosen;
+    let nameFound = false;
+    for (const c of [...record.candidates ?? [], ...app ? [gnomeOwn] : []]) {
+        const usesIcon = !iconFound && !!c.icon && !c.missing && c.icon === app?.shownIcon;
+        const usesName = !nameFound && !!c.name && c.name === app?.shownName;
+        iconFound ||= usesIcon;
+        nameFound ||= usesName;
+        row.add_row(candidateRow(c, {
+            usesIcon,
+            usesName,
+            pick: wmClass && c.icon && !c.missing ? () => setChosen(settings, wmClass, c.icon) : null,
+            chosen: !!chosen && c.icon === chosen,
+        }));
+    }
     if (app) {
         const result = [
             `GNOME's app: ${gnome.tracked ?? gnome.decided}${app.id !== (gnome.tracked ?? gnome.decided) ? `   after Icon Fix: ${app.id}` : ''}`,
@@ -283,6 +348,8 @@ function windowRow(record, closed) {
         ];
         if (app.shownName !== app.name || app.shownIcon !== app.icon)
             result.push(`after Icon Fix: name ${app.shownName}, icon ${app.shownIcon}`);
+        if (app.shownDrawn)
+            result.push(`shown drawn: ${app.shownDrawn}`);
         row.add_row(textRow(result.join('\n')));
     }
     return row;
@@ -365,37 +432,22 @@ export function debugPage(window, settings) {
         header.append(dump);
         session.set_header_suffix(header);
 
-        // The latest record of each window. Open: the windows the Shell last
-        // listed as open (older traces: those without a window-closed);
-        // every other window is closed.
-        const latest = new Map();
-        const closed = new Set();
-        let openNow = null;
-        for (const r of records) {
-            if (r.kind === 'window')
-                latest.set(r.window.id, r);
-            else if (r.kind === 'window-closed')
-                closed.add(r.window);
-            else if (r.kind === 'open-windows')
-                openNow = new Set(r.windows);
-        }
-        const isOpen = r => openNow ? openNow.has(r.window.id) : !closed.has(r.window.id);
-        const byTitle = (a, b) => (a.window.title ?? '').localeCompare(b.window.title ?? '');
-        const open_ = [...latest.values()].filter(isOpen).sort(byTitle);
-        const gone = [...latest.values()].filter(r => !isOpen(r)).reverse();
-        if (open_.length) {
+        const {open: openRecords, closed: gone} = windowRecords(records);
+        if (openRecords.length) {
             const group = addGroup(page, {title: 'Open windows',
                 description: 'How GNOME picked each window\'s app, and so its name and icon. ' +
                     'Only the steps that found an app are listed: ✓ the final pick, ⊘ found but not used, ⓘ a note; ' +
-                    'under Icon Fix, ★ what its name and icon come from and every other candidate (✗ its icon file is missing). ' +
-                    '“Icon Fix” marks windows whose app, name or icon Icon Fix changed.'});
-            for (const r of open_)
-                group.add(keep(windowRow(r, false), `w${r.window.id}`));
+                    'under Icon Fix, every icon and name it considered and GNOME\'s own, ★ the ones shown now ' +
+                    '(✗ its icon can\'t be drawn). “Use this icon” shows that icon for windows of the same WM_CLASS ' +
+                    'from then on. “Icon Fix” marks windows whose app, name or icon Icon Fix changed, “chosen” those ' +
+                    'whose icon you picked, “no icon” those whose icon can\'t be drawn.'});
+            for (const r of openRecords)
+                group.add(keep(windowRow(r, false, settings), `w${r.window.id}`));
         }
         if (gone.length) {
             const group = addGroup(page, {title: 'Closed windows'});
             for (const r of gone)
-                group.add(keep(windowRow(r, true), `w${r.window.id}`));
+                group.add(keep(windowRow(r, true, settings), `w${r.window.id}`));
         }
 
         // Callers, by what they asked; counts from the latest summary.
@@ -437,7 +489,10 @@ export function debugPage(window, settings) {
             return GLib.SOURCE_REMOVE;
         });
     });
+    // A pick shows at once; the trace follows when the Shell has drawn it.
+    const chosenId = settings.connect('changed::chosen-icons', () => refresh());
     window.connect('close-request', () => {
+        settings.disconnect(chosenId);
         monitor.cancel();
         if (timeoutId)
             GLib.source_remove(timeoutId);

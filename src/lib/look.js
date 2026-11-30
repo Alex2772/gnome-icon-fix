@@ -8,6 +8,8 @@
 //            name (lib/peicon.js), an X11 window's own icon (lib/x11.js)
 //   default: GNOME's own: the launcher's icon and name, or a generic one
 
+import {normalize} from './util.js';
+
 export const KINDS = ['desktop', 'exe', 'default'];
 
 // A stored order, repaired: known kinds only, each once, the missing ones
@@ -39,12 +41,6 @@ export function cleanTitle(title) {
     return (title ?? '').replace(INVISIBLE, '').replace(/\s+/g, ' ').trim();
 }
 
-// Letters and digits only, lowercased: "The Last of Us™ Part I" ->
-// "thelastofuspart1".
-function letters(str) {
-    return (str ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-}
-
 // The name a game gives its own window when that is another name for it
 // than name: a translation it switches to once it has read its language
 // ("The Last of Us™ Part I", a few seconds later "Одни из нас™: Часть I").
@@ -57,8 +53,9 @@ export function titleName(title, name) {
     const clean = cleanTitle(title);
     if (/[\\/]|\.(exe|bat|cmd|com|lnk)$/i.test(clean))
         return null;
-    const own = letters(clean);
-    const known = letters(name);
+    // Letters and digits only: "The Last of Us™ Part I" -> "thelastofuspart1".
+    const own = normalize(clean);
+    const known = normalize(name);
     return own && known && !known.includes(own) && !own.includes(known) ? clean : null;
 }
 
