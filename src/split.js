@@ -112,6 +112,11 @@ const VirtualAppInfo = GObject.registerClass({
     }
 });
 
+// Deferred work runs below redraws (Clutter's are G_PRIORITY_HIGH_IDLE +
+// 50): a burst of window events (a game starting through Proton) must
+// never keep the Shell from drawing frames.
+export const IDLE_PRIORITY = GLib.PRIORITY_DEFAULT_IDLE;
+
 // Per-app overrides, installed on the app objects themselves.
 const APP_METHODS = [
     'get_windows', 'get_n_windows', 'get_state', 'get_pids', 'is_on_workspace',
@@ -171,6 +176,7 @@ export class WindowSplitter {
         // app tells its id after its window is up) and makes up a new app
         // for it each time: that one has to give the window up too.
         this._recheckId = 0;
+        this._recheckAll = false;
         this._tracker.connectObject('tracked-windows-changed', () => this._queueRecheck(), this);
         for (const actor of global.get_window_actors())
             this._watch(actor.meta_window);
@@ -225,13 +231,25 @@ export class WindowSplitter {
             this._check(actor.meta_window);
     }
 
-    // Once the tracker is done (it signals from within its bookkeeping).
-    _queueRecheck() {
+    // recheckAll() once things settle; any number of calls meanwhile make
+    // one pass.
+    queueRecheckAll() {
+        this._queueRecheck(true);
+    }
+
+    // Once the tracker is done (it signals from within its bookkeeping):
+    // the moved windows, or all with all.
+    _queueRecheck(all = false) {
+        this._recheckAll ||= all;
         if (this._recheckId)
             return;
-        this._recheckId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+        this._recheckId = GLib.idle_add(IDLE_PRIORITY, () => {
             this._recheckId = 0;
-            for (const win of [...this._moved.keys()])
+            const wins = this._recheckAll
+                ? global.get_window_actors().map(actor => actor.meta_window)
+                : [...this._moved.keys()];
+            this._recheckAll = false;
+            for (const win of wins)
                 this._check(win);
             return GLib.SOURCE_REMOVE;
         });
@@ -366,7 +384,7 @@ export class WindowSplitter {
     _queueRefresh() {
         if (this._refreshId)
             return;
-        this._refreshId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+        this._refreshId = GLib.idle_add(IDLE_PRIORITY, () => {
             this._refreshId = 0;
             const inUse = new Set([...this._moved.values()].flatMap(m => [m.app, m.host]));
             const apps = [...this._patched.keys()];

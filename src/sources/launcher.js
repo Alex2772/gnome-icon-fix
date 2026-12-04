@@ -54,10 +54,15 @@ export function fillTemplate(template, fields) {
     return missing ? null : out;
 }
 
-// Whether an image is roughly square (an icon, not a cover).
-export function iconShaped(path) {
+// Whether an image is roughly square (an icon, not a cover). Asked for
+// every window a launcher's game opens: read once per file version.
+const shapes = new StampCache(path => {
     const info = GdkPixbuf.Pixbuf.get_file_info(path);
     return !!info[0] && Math.abs(Math.log(info[1] / info[2])) < ICON_RATIO;
+});
+
+export function iconShaped(path) {
+    return shapes.get(path) ?? false;
 }
 
 // Option-style launch lines: `cmd [args] -p X --bottle=Y` -> {program: X,

@@ -1,3 +1,4 @@
+import GdkPixbuf from 'gi://GdkPixbuf';
 import GLib from 'gi://GLib';
 
 import {GAME_DIR, GAME_EXE, HOME, eq, ok, short, test} from './harness.js';
@@ -55,6 +56,19 @@ test('launchers: the engine\'s pieces', () => {
     eq(iconShaped(`${HOME}/.config/heroic/icons/1207.png`), false, 'a cover');
     eq(iconShaped(`${HOME}/custom-icon.png`), true);
     eq(iconShaped(`${HOME}/missing.png`), false);
+});
+
+test('launchers: iconShaped follows a file that changes', () => {
+    const path = `${HOME}/reshaped-icon.png`;
+    const save = (width, height) => GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, true, 8, width, height)
+        .savev(path, 'png', [], []);
+    save(64, 64);
+    eq(iconShaped(path), true);
+    eq(iconShaped(path), true, 'asked again');
+    save(64, 160);
+    eq(iconShaped(path), false, 'a cover saved over it');
+    GLib.unlink(path);
+    eq(iconShaped(path), false, 'gone');
 });
 
 test('heroic: installed games of every store', () => {

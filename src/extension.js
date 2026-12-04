@@ -31,7 +31,7 @@ import {cacheDir, copyByContent, findPixmap, findSandboxedIcon} from './lib/util
 import {WindowIcons, xidOf} from './lib/x11.js';
 import {MIRRORS} from './mirror/registry.js';
 import {createSources, envKeys} from './sources/registry.js';
-import {WindowSplitter} from './split.js';
+import {IDLE_PRIORITY, WindowSplitter} from './split.js';
 
 // installed-changed comes in bursts (Steam installing a game rewrites its
 // shortcut several times): rebuild once they settle.
@@ -85,6 +85,9 @@ export default class IconFixExtension extends Extension {
         // rebuilds (installed-changed fires in bursts while Steam installs),
         // and is dropped when the process's last window goes away.
         this._procs = new Map();
+        // window -> {key, host, app}: what _sandboxedApp() found for it,
+        // dropped with _cache (index rebuilt) and when its icon comes in.
+        this._sandboxed = new WeakMap();
         this._sources = createSources();
         this._envKeys = envKeys(this._sources);
         this._windows = new Set();
@@ -213,6 +216,7 @@ export default class IconFixExtension extends Extension {
         this._chosen = null;
         this._chosenIcons = null;
         this._procs = null;
+        this._sandboxed = null;
         this._sources = null;
         this._envKeys = null;
         this._index = null;
@@ -319,6 +323,7 @@ export default class IconFixExtension extends Extension {
             this._buildIndex();
             this._cache = new WeakMap();
             this._looks = new WeakMap();
+            this._sandboxed = new WeakMap();
             this._splitter.recheckAll();
             this._refreshRunning([...this._redraw].map(id => this._appSystem.lookup_app(id)));
             this._redraw.clear();
@@ -477,8 +482,11 @@ export default class IconFixExtension extends Extension {
         }
     }
 
-    // Tells whatever shows these apps' windows that their titles changed.
+    // Tells whatever shows these apps' windows that their titles changed;
+    // they can only have while titles are patched (_syncTitles()).
     _notifyTitles(apps) {
+        if (!this._titleInjections)
+            return;
         for (const app of apps) {
             for (const win of Shell.App.prototype.get_windows.call(app))
                 win.notify('title');
@@ -692,6 +700,7 @@ export default class IconFixExtension extends Extension {
         for (const win of this._windows) {
             if (xidOf(win.get_description()) !== xid)
                 continue;
+            this._sandboxed.delete(win);
             for (const app of [this._splitter?.gnomeApp(win), this._tracker.get_window_app(win)].filter(Boolean)) {
                 this._cache.delete(app);
                 apps.add(app);
@@ -699,7 +708,9 @@ export default class IconFixExtension extends Extension {
         }
         if (!apps.size)
             return;
-        this._splitter?.recheckAll();
+        // Icons come in bursts (a launcher opening its windows, a bigger
+        // copy found): one recheck for all of them.
+        this._splitter?.queueRecheckAll();
         for (const app of apps)
             this._queueNotify(app);
     }
@@ -895,7 +906,21 @@ export default class IconFixExtension extends Extension {
     // (leavesSandbox()): a game a Flatpak launcher started, another entry
     // of the same Flatpak. The launcher's own windows (no game id in their
     // environment) stay with the launcher.
+    // split.js asks again for every moved window whenever GNOME retracks
+    // windows, which a game starting through Proton does over and over:
+    // matched once per class, process and icon (and again after the
+    // index changes), like _resolveBacked().
     _sandboxedApp(win, splitter, host) {
+        const key = `${win.get_wm_class()}\n${win.get_pid()}\n${win.get_sandboxed_app_id()}\n${this._windowIcon(win)}`;
+        const cached = this._sandboxed.get(win);
+        if (cached?.key === key && cached.host === host)
+            return cached.app;
+        const app = this._findSandboxedApp(win, splitter, host);
+        this._sandboxed.set(win, {key, host, app});
+        return app;
+    }
+
+    _findSandboxedApp(win, splitter, host) {
         if (!this._index || this._isBlacklisted(host) || this._isExcludedWindow(win))
             return null;
         const sandbox = win.get_sandboxed_app_id();
@@ -1010,12 +1035,13 @@ export default class IconFixExtension extends Extension {
     }
 
     // Icons get recreated on notify::icon; do it outside of whatever
-    // (possibly paint-time) code path called us.
+    // (possibly paint-time) code path called us, and below redraws
+    // (split.js IDLE_PRIORITY).
     _queueNotify(app) {
         this._pendingNotify.add(app);
         if (this._notifyId)
             return;
-        this._notifyId = GLib.idle_add(GLib.PRIORITY_DEFAULT, () => {
+        this._notifyId = GLib.idle_add(IDLE_PRIORITY, () => {
             this._refreshIcons(this._pendingNotify);
             this._pendingNotify.clear();
             this._notifyId = 0;
